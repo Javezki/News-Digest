@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
 import { api } from '../api';
 import BiasBadge from '../BiasBadge';
 import Popover from '../Popover';
@@ -44,48 +45,101 @@ function SourceListItem({ src }: { src: ClaimSource }) {
   );
 }
 
-function ClaimEntry({ claim }: { claim: Claim }) {
+// Renders claim text, splitting `[n]` citation markers into popovers that
+// reference the claim with that 1-based number. Out-of-range markers render
+// as plain text.
+function renderClaimText(
+  text: string,
+  getClaim: (n: number) => Claim | undefined,
+): ReactNode[] {
+  const parts = text.split(/\[(\d+)\]/);
+  return parts.map((part, i) => {
+    if (i % 2 === 1) {
+      const n = Number(part);
+      const target = getClaim(n);
+      if (!target) return <span key={i}>{`[${part}]`}</span>;
+      return (
+        <CitationMarker
+          key={i}
+          number={n}
+          label={`Claim ${n} — show details`}
+          claim={target}
+        />
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
+}
+
+function ClaimCitationPopover({ claim }: { claim: Claim }) {
+  return (
+    <>
+      <h3>{confidenceLabel(claim.confidence)}</h3>
+      <p className="blurb">
+        {claim.reasoning ||
+          'The digest for this claim was generated before confidence explanations were recorded.'}
+      </p>
+      <h3>Supporting sources</h3>
+      {claim.sources.length > 0 ? (
+        <ul>
+          {claim.sources.map((s, i) => (
+            <SourceListItem key={`${s.domain}-${i}`} src={s} />
+          ))}
+        </ul>
+      ) : (
+        <p className="notes">No sources recorded</p>
+      )}
+    </>
+  );
+}
+
+// Superscript numeric marker `[n]` that opens a popover via a real button so
+// keyboard focus works through the existing Popover focus handling.
+function CitationMarker({
+  number,
+  label,
+  claim,
+}: {
+  number: number;
+  label: string;
+  claim: Claim;
+}) {
+  return (
+    <Popover
+      label={
+        <button type="button" className="citation" aria-label={label}>
+          {number}
+        </button>
+      }
+    >
+      <ClaimCitationPopover claim={claim} />
+    </Popover>
+  );
+}
+
+function ClaimEntry({
+  claim,
+  getClaim,
+}: {
+  claim: Claim;
+  getClaim: (n: number) => Claim | undefined;
+}) {
   return (
     <div className="claim-entry">
       <p className="claim-text">
-        {claim.claim}{' '}
-        <Popover
-          label={
-            claim.sources.length > 0 ? (
-              <button
-                type="button"
-                className="popover-trigger"
-                aria-label={`Show sources for this claim`}
-              >
-                {claim.sources.map((s, i) => (
-                  <span key={`${s.domain}-${i}`}>
-                    {i > 0 ? ', ' : ''}
-                    {s.domain}
-                  </span>
-                ))}
-              </button>
-            ) : (
-              <span className="notes">No sources recorded</span>
-            )
-          }
-        >
-          <h3>Why this confidence</h3>
-          <p className="blurb">
-            {claim.reasoning ||
-              'The digest for this claim was generated before confidence explanations were recorded.'}
-          </p>
-          <h3>{confidenceLabel(claim.confidence)}</h3>
-          <h3>Supporting sources</h3>
-          <ul>
-            {claim.sources.map((s, i) => (
-              <SourceListItem key={`${s.domain}-${i}`} src={s} />
-            ))}
-          </ul>
-        </Popover>
+        {renderClaimText(claim.claim, getClaim)}{' '}
+        {claim.sources.map((_, si) => (
+          <CitationMarker
+            key={si}
+            number={si + 1}
+            label={`Source ${si + 1} of ${claim.sources.length} for this claim`}
+            claim={claim}
+          />
+        ))}{' '}
+        {claim.sources.length === 0 && (
+          <span className="notes">No sources recorded</span>
+        )}
       </p>
-      <div className="claim-meta">
-        <span className="confidence">{confidenceLabel(claim.confidence)}</span>
-      </div>
     </div>
   );
 }
@@ -129,7 +183,13 @@ export default function SummaryPage() {
       <h1>Digest #{summary.id}</h1>
       <p className="lede">Generated {summary.generated_at}</p>
 
-      <article className="digest">{summary.content || 'No digest text was recorded.'}</article>
+      <article className="digest">
+        {summary.content ? (
+          <ReactMarkdown>{summary.content}</ReactMarkdown>
+        ) : (
+          'No digest text was recorded.'
+        )}
+      </article>
 
       {summary.agreed_claims.length > 0 && (
         <>
@@ -140,7 +200,11 @@ export default function SummaryPage() {
             why the confidence rating is what it is.
           </p>
           {summary.agreed_claims.map((claim, i) => (
-            <ClaimEntry key={i} claim={claim} />
+            <ClaimEntry
+              key={i}
+              claim={claim}
+              getClaim={(n) => summary.agreed_claims[n - 1]}
+            />
           ))}
         </>
       )}

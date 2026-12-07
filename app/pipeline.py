@@ -6,7 +6,8 @@ Public API (used by T6 scheduler and T7 web UI):
         "summary_id": int,
         "content": str,
         "agreed_claims": [{claim, sources, confidence}, ...],
-        "sources": [{domain, bias: dict, url}, ...],
+        "sources": [{domain, url, title, bias: dict}, ...] (deduped per-claim
+                     list in claim order; summary [n] markers index into it),
         "rejected_claims": [{claim, reason}, ...],
     }
 
@@ -52,19 +53,13 @@ def run_digest(prompt_id: int) -> dict:
         articles = searxng_client.search_news(prompt.topic)
         kept = llm_service.dedupe_and_rank(articles, prompt.topic)
 
-        sources = []
-        seen_domains = set()
         for article in kept:
             bias_service.ensure_source(article.domain)
-            if article.domain not in seen_domains:
-                seen_domains.add(article.domain)
-                sources.append({
-                    "domain": article.domain,
-                    "bias": bias_service.get_bias(article.domain),
-                    "url": article.url,
-                })
 
         loop_result = agentic_loop.run_agentic_loop(kept, prompt.topic)
+        # Persist the deduped per-claim sources list from the loop so the
+        # UI's [n] citation numbering (position in this list) matches.
+        sources = loop_result["sources"]
         summary_id = _persist_summary(
             prompt_id,
             loop_result["summary"],
