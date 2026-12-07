@@ -270,6 +270,8 @@ def test_summary_api_returns_full_claim_contract(client, db_path):
     assert claim["sources"][0]["title"] == "A"
     assert claim["sources"][0]["bias"]["bias"] == "center"
     assert body["sources"][0]["domain"] == "reuters.com"
+    # Legacy rows without author markers must not fail; readers tolerate absent keys.
+    assert "author" not in claim["sources"][0]
 
 
 def test_summary_api_resolves_legacy_index_sources(client, db_path):

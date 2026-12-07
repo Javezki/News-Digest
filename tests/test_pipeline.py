@@ -40,7 +40,7 @@ def mocked(monkeypatch):
     )
     monkeypatch.setattr(
         agentic_loop, "run_agentic_loop",
-        lambda articles, topic, **kw: {
+        lambda articles, topic, authors_by_url=None, **kw: {
             "agreed_claims": [{
                 "claim": "c1",
                 "confidence": 0.9,
@@ -50,6 +50,8 @@ def mocked(monkeypatch):
                     "url": "https://reuters.com/a",
                     "title": "A",
                     "bias": {"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"},
+                    "author": "Jane Doe",
+                    "author_notes": "Veteran wire reporter.",
                 }],
             }],
             "summary": "Digest text",
@@ -61,6 +63,8 @@ def mocked(monkeypatch):
                 "url": "https://reuters.com/a",
                 "title": "A",
                 "bias": {"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"},
+                "author": "Jane Doe",
+                "author_notes": "Veteran wire reporter.",
             }],
         },
     )
@@ -85,6 +89,9 @@ def test_run_digest_happy_path(prompt, mocked):
     assert [s["domain"] for s in result["sources"]] == ["reuters.com"]
     assert result["sources"][0]["bias"]["bias"] == "center"
     assert result["sources"][0]["url"] == "https://reuters.com/a"
+    # Author markers flow through to the persisted/served source objects.
+    assert result["sources"][0]["author"] == "Jane Doe"
+    assert result["sources"][0]["author_notes"] == "Veteran wire reporter."
 
     # Summary row persisted with parsed claims and sources.
     with get_connection() as conn:
@@ -101,6 +108,118 @@ def test_run_digest_happy_path(prompt, mocked):
     runs = _runs_rows(prompt.id)
     assert len(runs) == 1
     assert runs[0]["status"] == "ok"
+
+
+def test_run_digest_assesses_author_per_unique_domain(prompt, monkeypatch):
+    """assess_article_author runs once per unique domain, on the first-occurrence article."""
+    from app import agentic_loop, bias_service, llm_service, searxng_client
+
+    dup_articles = [
+        Article(title="First", url="https://reuters.com/1", domain="reuters.com",
+                content_snippet="first"),
+        Article(title="Second", url="https://cnn.com/2", domain="cnn.com",
+                content_snippet="second"),
+        Article(title="Third", url="https://reuters.com/3", domain="reuters.com",
+                content_snippet="third"),
+    ]
+    monkeypatch.setattr(
+        searxng_client, "search_news", lambda query, max_results=20: dup_articles
+    )
+    monkeypatch.setattr(
+        llm_service, "dedupe_and_rank", lambda articles, query, **kw: articles
+    )
+    received = {}
+
+    def fake_loop(articles, topic, authors_by_url=None, **kw):
+        received["authors_by_url"] = authors_by_url
+        return {
+            "agreed_claims": [], "summary": "Digest text",
+            "rejected_claims": [], "sources": [],
+        }
+
+    monkeypatch.setattr(agentic_loop, "run_agentic_loop", fake_loop)
+    calls = []
+    monkeypatch.setattr(
+        bias_service, "assess_article_author",
+        lambda title, url, domain: calls.append((title, url, domain))
+        or {"author": f"author-{url}", "author_notes": ""},
+    )
+
+    pipeline.run_digest(prompt.id)
+
+    # One author assessment per kept article (not per domain): reuters.com
+    # appears twice, so it is assessed twice on each article's own title/url.
+    assert calls == [
+        ("First", "https://reuters.com/1", "reuters.com"),
+        ("Second", "https://cnn.com/2", "cnn.com"),
+        ("Third", "https://reuters.com/3", "reuters.com"),
+    ]
+    # Per-article results reach the loop keyed by article url.
+    assert received["authors_by_url"] == {
+        "https://reuters.com/1": {"author": "author-https://reuters.com/1", "author_notes": ""},
+        "https://cnn.com/2": {"author": "author-https://cnn.com/2", "author_notes": ""},
+        "https://reuters.com/3": {"author": "author-https://reuters.com/3", "author_notes": ""},
+    }
+
+
+def test_run_digest_bias_assessment_llm_only_for_uncached_non_seed_domains(prompt, monkeypatch):
+    """Real ensure_assessed: uncached non-seed outlets trigger exactly one LLM
+    bias call each; seeded and cached outlets trigger none. Repeated domains
+    add no extra calls."""
+    from app import agentic_loop, bias_service, llm_service, searxng_client
+
+    # Pre-cache a non-seed outlet so its bias_json is non-empty.
+    bias_service.ensure_source("cached-outlet.example")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sources SET bias_json = ? WHERE domain = ?",
+            (json.dumps({"bias": "center", "notes": "cached"}), "cached-outlet.example"),
+        )
+        conn.commit()
+
+    articles = [
+        Article(title="A", url="https://reuters.com/1", domain="reuters.com",
+                content_snippet="seeded"),
+        Article(title="B", url="https://new-outlet.example/2", domain="new-outlet.example",
+                content_snippet="uncached"),
+        Article(title="C", url="https://reuters.com/3", domain="reuters.com",
+                content_snippet="seeded again"),
+        Article(title="D", url="https://cached-outlet.example/4", domain="cached-outlet.example",
+                content_snippet="cached"),
+    ]
+    monkeypatch.setattr(searxng_client, "search_news", lambda query, max_results=20: articles)
+    monkeypatch.setattr(llm_service, "dedupe_and_rank", lambda articles, query, **kw: articles)
+    monkeypatch.setattr(
+        agentic_loop, "run_agentic_loop",
+        lambda articles, topic, authors_by_url=None, **kw: {
+            "agreed_claims": [], "summary": "Digest text",
+            "rejected_claims": [], "sources": [],
+        },
+    )
+    monkeypatch.setattr(
+        bias_service, "assess_article_author",
+        lambda title, url, domain: {"author": "", "author_notes": ""},
+    )
+    bias_calls = []
+
+    def fake_chat(messages, temperature=0.3, _calls=bias_calls):
+        _calls.append(messages[0]["content"])
+        return json.dumps({"bias": "left", "media_bias_factuality_rating": "mixed", "notes": "n"})
+
+    monkeypatch.setattr(llm_service, "chat", fake_chat)
+
+    pipeline.run_digest(prompt.id)
+
+    # Exactly one bias assessment, for the single uncached non-seed outlet;
+    # reuters.com (seed) and cached-outlet.example (cached) make no calls.
+    assert len(bias_calls) == 1
+    assert "new-outlet.example" in bias_calls[0]
+    # And the result is now cached, so a second digest makes no more calls.
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("new-outlet.example",)
+        ).fetchone()
+    assert json.loads(row["bias_json"])["bias"] == "left"
 
 
 def test_run_digest_error_records_error_run(prompt, monkeypatch):

@@ -1,7 +1,8 @@
 """Bounded researcher/critic agentic loop for digest generation.
 
 Public API (used by pipeline/scheduler consumers):
-- run_agentic_loop(articles, topic, max_iterations=3) -> dict with keys:
+- run_agentic_loop(articles:, topic:, max_iterations=3,
+                   authors_by_url=None) -> dict with keys:
     agreed_claims: list of {claim, confidence, reasoning,
                             sources: [{domain, url, title, bias}]}
     summary: str (generated from agreed_claims only; "" when none)
@@ -128,22 +129,29 @@ def _research(articles: list, topic: str, feedback: str = "") -> dict:
     return _parse_research_response(llm_service.chat(messages))
 
 
-def _resolve_sources(claim: dict, articles: list) -> dict:
+def _resolve_sources(claim: dict, articles: list, authors_by_url: dict = None) -> dict:
     """Replace a claim's article-index sources with resolved source objects.
 
     Out-of-range or non-integer indices are dropped; each resolved source
-    carries domain, url, title and the outlet's bias assessment.
+    carries domain, url, title, and the outlet's bias assessment (including
+    any owner/funding markers). Author/author_notes come from the per-article
+    `authors_by_url` mapping (keyed by article url) produced upstream;
+    absent/failed lookups degrade to empty strings.
     """
     resolved = []
     for idx in claim.get("sources") or []:
         if not isinstance(idx, int) or not (0 <= idx < len(articles)):
             continue
         article = articles[idx]
+        bias = bias_service.get_bias(article.domain)
+        author_info = (authors_by_url or {}).get(article.url) or {}
         resolved.append({
             "domain": article.domain,
             "url": article.url,
             "title": article.title,
-            "bias": bias_service.get_bias(article.domain),
+            "bias": bias,
+            "author": author_info.get("author", ""),
+            "author_notes": author_info.get("author_notes", ""),
         })
     claim["sources"] = resolved
     return claim
@@ -243,8 +251,13 @@ def _map_summary_citations(summary_text: str, sources_list: list) -> str:
     return _CITATION_MARKER_RE.sub(_replace, summary_text or "")
 
 
-def run_agentic_loop(articles: list, topic: str, max_iterations: int = 3) -> dict:
+def run_agentic_loop(articles: list, topic: str, max_iterations: int = 3,
+                     authors_by_url: dict = None) -> dict:
     """Run the bounded researcher/critic loop and return the digest result.
+
+    `authors_by_url` optionally maps article url -> {"author": str,
+    "author_notes": str} from per-article author assessment; resolved sources
+    use it for their author markers (empty strings when absent).
 
     Returns {"agreed_claims": [...], "summary": str, "rejected_claims": [...],
              "sources": [...]}.
@@ -265,7 +278,7 @@ def run_agentic_loop(articles: list, topic: str, max_iterations: int = 3) -> dic
         feedback_parts = []
         for claim, verdict in zip(claims, verdicts):
             if verdict["verdict"] == "agree":
-                agreed.append(_resolve_sources(claim, articles))
+                agreed.append(_resolve_sources(claim, articles, authors_by_url))
             elif verdict["verdict"] == "disagree":
                 result["rejected_claims"].append(
                     {"claim": claim["claim"], "reason": verdict["reason"]}

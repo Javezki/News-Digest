@@ -69,6 +69,8 @@ def test_agreement_path(monkeypatch, db_path):
                 "url": "https://example.com/Alpha-story",
                 "title": "Alpha story",
                 "bias": agentic_loop.bias_service.get_bias("example.com"),
+                "author": "",
+                "author_notes": "",
             }],
         }
     ]
@@ -113,6 +115,67 @@ def test_source_resolution_carries_bias_and_skips_bad_indices(monkeypatch, db_pa
     assert sources[0]["title"] == "A"
     assert sources[0]["url"] == "https://reuters.com/A"
     assert sources[0]["bias"]["bias"] == "center"  # SEED_BIAS reuters.com
+
+
+def test_source_resolution_carries_per_article_author_markers(monkeypatch, db_path):
+    """Resolved sources take author/author_notes from the per-article
+    authors_by_url mapping (keyed by article url); articles missing from the
+    mapping degrade to empty strings, and no bias_json is consulted."""
+    bias_service = agentic_loop.bias_service
+    # Legacy cached author keys in bias_json must be ignored now.
+    bias_service.ensure_source("reuters.com")
+    from app.db import get_connection
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sources SET bias_json = ? WHERE domain = ?",
+            (json.dumps({"bias": "center", "author": "Stale Cached",
+                         "author_notes": "should not surface"}), "reuters.com"),
+        )
+        conn.commit()
+
+    articles = [_article("A", domain="reuters.com"), _article("B", domain="example.com")]
+    authors_by_url = {
+        "https://reuters.com/A": {"author": "Jane Doe", "author_notes": "Veteran wire reporter."},
+    }
+
+    claim = {"claim": "X", "sources": [0, 1]}
+    resolved = agentic_loop._resolve_sources(claim, articles, authors_by_url)
+
+    reuters, example = resolved["sources"]
+    assert (reuters["author"], reuters["author_notes"]) == ("Jane Doe", "Veteran wire reporter.")
+    # Article B absent from the mapping -> empty strings.
+    assert (example["author"], example["author_notes"]) == ("", "")
+
+
+def test_source_resolution_without_author_mapping_yields_empty_strings(monkeypatch, db_path):
+    """No authors_by_url (default None) -> author markers are empty strings."""
+    articles = [_article("A", domain="reuters.com")]
+    claim = {"claim": "X", "sources": [0]}
+    resolved = agentic_loop._resolve_sources(claim, articles)
+    assert (resolved["sources"][0]["author"], resolved["sources"][0]["author_notes"]) == ("", "")
+
+
+def test_run_agentic_loop_passes_authors_by_url_to_resolved_sources(monkeypatch, db_path):
+    """End-to-end: authors_by_url supplied to run_agentic_loop surfaces on resolved sources."""
+    articles = [_article("A", domain="reuters.com")]
+    chat = _ChatMock([
+        _research_response([{"claim": "X", "sources": [0], "confidence": 0.9}]),
+        _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
+        "Digest[1]",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    result = agentic_loop.run_agentic_loop(
+        articles, "topic X",
+        authors_by_url={"https://reuters.com/A": {"author": "Jane Doe",
+                                                  "author_notes": "Veteran wire reporter."}},
+    )
+
+    source = result["agreed_claims"][0]["sources"][0]
+    assert source["author"] == "Jane Doe"
+    assert source["author_notes"] == "Veteran wire reporter."
+    # Deduped top-level source list carries the same markers.
+    assert result["sources"][0]["author"] == "Jane Doe"
 
 
 def test_disagreement_path(monkeypatch):
