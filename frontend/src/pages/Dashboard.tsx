@@ -128,7 +128,12 @@ export default function Dashboard() {
         </div>
       )}
 
-      <h2>Topics</h2>
+      <div className="heading-row">
+        <h2>Topics</h2>{' '}
+        <Link className="primary link-button" to="/prompts/new">
+          New topic
+        </Link>
+      </div>
       {data === null && !error && <p className="lede">Loading topics…</p>}
       {data && data.prompts.length === 0 && (
         <div className="empty">
