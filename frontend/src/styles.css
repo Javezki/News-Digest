@@ -367,6 +367,32 @@ button.danger:hover {
   margin: 1.5rem 0;
 }
 
+/* Server-rendered digest citations: <sup class="citation"> inside .digest. */
+.digest .citation {
+  cursor: help;
+}
+
+.digest-wrap {
+  position: relative;
+}
+
+.digest-tooltip {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  width: 21rem;
+  max-width: min(21rem, calc(100vw - 2.5rem));
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  box-shadow: 0 6px 18px rgba(29, 34, 43, 0.12);
+  padding: 0.9rem 1rem;
+  font-family: var(--sans);
+  font-size: 0.83rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
 .claim-entry {
   padding: 1rem 0;
   border-bottom: 1px solid var(--rule);

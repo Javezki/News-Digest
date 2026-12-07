@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import bias_service, pipeline, prompts, settings_service
+from app import bias_service, markdown_render, pipeline, prompts, settings_service
 from app.db import get_connection, init_db
 from app.scheduler import DigestScheduler
 
@@ -243,6 +243,11 @@ def create_app() -> FastAPI:
         summary["rejected_claims"] = []
         summary["agreed_claims"] = _resolve_legacy_claim_sources(
             summary["agreed_claims"], summary["sources"]
+        )
+        # Pre-rendered HTML so the SPA needs no markdown parser; `content`
+        # stays intact for backward compatibility with older rows/UI.
+        summary["content_html"] = markdown_render.render_summary_html(
+            row["content"], summary["sources"]
         )
         return summary
 
