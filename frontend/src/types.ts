@@ -23,6 +23,7 @@ export interface Claim {
 export interface SummarySource {
   domain: string;
   url?: string;
+  title?: string;
   bias?: Bias;
 }
 

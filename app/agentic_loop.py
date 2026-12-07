@@ -168,16 +168,37 @@ def _critique(articles: list, topic: str, claims: list) -> list:
 
 
 def _summarize(articles: list, topic: str, agreed_claims: list) -> str:
-    """Generate the final summary from agreed claims only."""
+    """Generate the final summary from agreed claims only.
+
+    The digest is markdown with inline [n] citations that resolve 1-based
+    against the summary's persisted source list (one entry per distinct
+    article domain, in first-seen order).
+    """
+    # Map article indices to 1-based summary source numbers (first-seen
+    # domain order), mirroring how the pipeline persists sources.
+    index_to_number = {}
+    number = 0
+    seen_domains = set()
+    for idx, a in enumerate(articles):
+        if a.domain not in seen_domains:
+            seen_domains.add(a.domain)
+            number += 1
+        index_to_number[idx] = number
     listing = "\n".join(
-        f"[{i}] {a.title} — {a.content_snippet}" for i, a in enumerate(articles)
+        f"[{index_to_number[i]}] {a.title} ({a.domain}) — {a.content_snippet}"
+        for i, a in enumerate(articles)
     )
     claim_lines = "\n".join(f"- {c['claim']}" for c in agreed_claims)
     messages = [
-        {"role": "system", "content": "You write concise, factual news digests."},
+        {"role": "system", "content": (
+            "You write concise, factual news digests in markdown. Cite sources "
+            "inline using the bracketed source numbers shown in the article "
+            "listing (e.g. [1] or [2, 3])."
+        )},
         {"role": "user", "content": (
             f"Topic: {topic}\nWrite a short digest based ONLY on these agreed claims:\n"
-            f"{claim_lines}\n\nFor context, the source articles:\n{listing}"
+            f"{claim_lines}\n\nFor context, the source articles "
+            "(cite them with their bracketed numbers):\n{listing}"
         )},
     ]
     return (llm_service.chat(messages) or "").strip()

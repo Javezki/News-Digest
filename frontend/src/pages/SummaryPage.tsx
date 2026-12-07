@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import BiasBadge from '../BiasBadge';
+import DigestBody from '../DigestBody';
 import Popover from '../Popover';
 import type { Claim, ClaimSource, Summary } from '../types';
 
@@ -129,7 +130,13 @@ export default function SummaryPage() {
       <h1>Digest #{summary.id}</h1>
       <p className="lede">Generated {summary.generated_at}</p>
 
-      <article className="digest">{summary.content || 'No digest text was recorded.'}</article>
+      <article className="digest">
+        {summary.content ? (
+          <DigestBody content={summary.content} sources={summary.sources} />
+        ) : (
+          'No digest text was recorded.'
+        )}
+      </article>
 
       {summary.agreed_claims.length > 0 && (
         <>

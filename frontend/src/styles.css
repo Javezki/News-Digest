@@ -289,7 +289,44 @@ button.danger:hover {
   line-height: 1.75;
   /* Keep measure under ~80 characters. */
   max-width: 38rem;
-  white-space: pre-wrap;
+}
+
+.digest p {
+  margin: 0 0 1rem;
+}
+
+.digest h2,
+.digest h3,
+.digest h4,
+.digest h5,
+.digest h6 {
+  font-family: var(--sans);
+  line-height: 1.3;
+  margin: 1.4rem 0 0.5rem;
+}
+
+.digest h2:first-child,
+.digest h3:first-child {
+  margin-top: 0;
+}
+
+.digest ul,
+.digest ol {
+  margin: 0 0 1rem;
+  padding-left: 1.4rem;
+}
+
+.digest li {
+  margin: 0.25rem 0;
+}
+
+.citation-label {
+  color: var(--vermilion);
+  font-size: 0.72em;
+  vertical-align: super;
+  font-weight: 600;
+  cursor: help;
+  white-space: nowrap;
 }
 
 .claim-entry {
