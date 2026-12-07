@@ -2,3 +2,4 @@
 node_modules/
 dist/
 news.db
+__pycache__/
