@@ -376,21 +376,50 @@ button.danger:hover {
   position: relative;
 }
 
+/* Pointer-positioned hover teaser for digest citations (portal to body). */
 .digest-tooltip {
-  position: absolute;
-  z-index: 20;
-  top: 0;
-  right: 0;
-  width: 21rem;
-  max-width: min(21rem, calc(100vw - 2.5rem));
+  position: fixed;
+  z-index: 40;
+  width: 20rem;
+  max-width: min(20rem, calc(100vw - 1.5rem));
   background: var(--sheet);
   border: 1px solid var(--rule);
-  box-shadow: 0 6px 18px rgba(29, 34, 43, 0.12);
-  padding: 0.9rem 1rem;
+  border-left: 3px solid var(--vermilion);
+  box-shadow: 0 6px 18px rgba(29, 34, 43, 0.16);
+  padding: 0.7rem 0.85rem;
   font-family: var(--sans);
   font-size: 0.83rem;
   line-height: 1.5;
   color: var(--ink);
+  pointer-events: auto;
+}
+
+.digest-tooltip .src-title {
+  font-weight: 600;
+  display: block;
+  margin-bottom: 0.3rem;
+}
+
+.digest-tooltip .src-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.digest-tooltip .src-author {
+  display: block;
+  margin-top: 0.3rem;
+  color: var(--ink-soft);
+}
+
+.teaser-hint {
+  display: block;
+  margin-top: 0.45rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vermilion);
 }
 
 .claim-entry {
@@ -406,27 +435,31 @@ button.danger:hover {
   margin: 0 0 0.5rem;
 }
 
-
-/* Popover -------------------------------------------------------------- */
-
-.popover-anchor {
-  position: relative;
-  display: inline-block;
+/* One-line shortened summary under each claim; click opens the modal. */
+.claim-summary-row {
+  margin: 0;
 }
 
-.claim-text .popover-anchor {
-  cursor: help;
-}
-
-.popover-trigger {
+.claim-summary-link {
   border: none;
   background: none;
   padding: 0;
-  font: inherit;
-  color: var(--vermilion);
-  border-bottom: 1px dotted var(--vermilion);
-  cursor: help;
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  text-align: left;
+  cursor: pointer;
+  border-bottom: 1px dotted var(--rule);
 }
+
+.claim-summary-link:hover,
+.claim-summary-link:focus-visible {
+  color: var(--vermilion);
+  border-bottom-color: var(--vermilion);
+}
+
+
+/* Hover/click details --------------------------------------------------- */
 
 /* Numeric citation markers (superscript) inside claim text. */
 .citation {
@@ -439,75 +472,50 @@ button.danger:hover {
   line-height: 0;
   color: var(--vermilion);
   border-bottom: 1px dotted var(--vermilion);
-  cursor: help;
+  cursor: pointer;
 }
 
-.claim-text .popover-anchor:has(.citation) {
-  cursor: help;
-}
-
-.popover-panel {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 21rem;
-  max-width: min(21rem, calc(100vw - 2.5rem));
+/* Short hover summary for claim source citations (portal to body). */
+.hover-teaser {
+  position: fixed;
+  z-index: 40;
+  width: 20rem;
+  max-width: min(20rem, calc(100vw - 1.5rem));
   background: var(--sheet);
   border: 1px solid var(--rule);
-  box-shadow: 0 6px 18px rgba(29, 34, 43, 0.12);
-  padding: 0.9rem 1rem;
+  border-left: 3px solid var(--vermilion);
+  box-shadow: 0 6px 18px rgba(29, 34, 43, 0.16);
+  padding: 0.7rem 0.85rem;
   font-family: var(--sans);
   font-size: 0.83rem;
   line-height: 1.5;
   color: var(--ink);
-  opacity: 0;
-  transform: translateY(-3px) scale(0.98);
-  pointer-events: none;
-  transition: opacity 120ms ease, transform 120ms ease;
 }
 
-.popover-panel.open {
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
-}
-
-.popover-panel h3 {
+.hover-teaser h3 {
   font-family: var(--sans);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink-soft);
-  margin: 0.8rem 0 0.35rem;
+  margin: 0.6rem 0 0.2rem;
 }
 
-.popover-panel h3:first-child {
+.hover-teaser h3:first-of-type {
   margin-top: 0;
 }
 
-.popover-panel ul {
-  list-style: none;
+.hover-teaser p {
   margin: 0;
-  padding: 0;
 }
 
-.popover-panel li {
-  padding: 0.4rem 0;
-  border-top: 1px solid var(--rule);
-}
-
-.popover-panel li:first-child {
-  border-top: none;
-}
-
-.popover-panel .src-title {
-  font-weight: 500;
+.hover-teaser .src-title {
+  font-weight: 600;
   display: block;
 }
 
-.popover-panel .src-line {
+.hover-teaser .src-line {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -515,8 +523,106 @@ button.danger:hover {
   margin-top: 0.15rem;
 }
 
-.popover-panel .notes {
+.hover-teaser .notes {
   color: var(--ink-soft);
+}
+
+/* Click-through detail modal. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(29, 34, 43, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.modal-panel {
+  position: relative;
+  width: 34rem;
+  max-width: 100%;
+  max-height: 80vh;
+  overflow-y: auto;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  box-shadow: 0 12px 32px rgba(29, 34, 43, 0.25);
+  padding: 1.4rem 1.6rem;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.modal-title {
+  font-family: var(--serif);
+  font-size: 1.15rem;
+  line-height: 1.4;
+  margin: 0 0 0.6rem;
+  padding-right: 1.5rem;
+}
+
+.modal-close {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.8rem;
+  border: none;
+  background: none;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--ink-soft);
+  cursor: pointer;
+  padding: 0.2rem;
+}
+
+.modal-close:hover,
+.modal-close:focus-visible {
+  color: var(--vermilion);
+}
+
+.modal-panel h3 {
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin: 1rem 0 0.3rem;
+}
+
+.modal-panel h3:first-of-type {
+  margin-top: 0;
+}
+
+.modal-panel p {
+  margin: 0;
+}
+
+.modal-panel .src-title {
+  font-weight: 600;
+  display: block;
+}
+
+.modal-panel .src-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+}
+
+.modal-panel .notes {
+  color: var(--ink-soft);
+}
+
+.claim-detail-source {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--rule);
+}
+
+.claim-detail-source:first-of-type {
+  border-top: none;
 }
 
 .factuality {
@@ -599,17 +705,12 @@ button.danger:hover {
     font-size: 1.05rem;
   }
 
-  .popover-panel {
+  .digest-tooltip,
+  .hover-teaser {
     width: 16rem;
   }
 
   .source-table .notes-col {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .popover-panel {
-    transition: none;
   }
 }
