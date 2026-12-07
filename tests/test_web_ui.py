@@ -154,10 +154,7 @@ def test_settings_api_get_and_post(client, db_path):
     resp = client.get("/api/settings")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body) == {
-        "searxng_url", "openai_api_key", "openai_base_url",
-        "chat_model", "embedding_model",
-    }
+    assert set(body) == set(settings_service.DEFAULTS)
 
     resp = client.post("/api/settings", json={"chat_model": "gpt-test"})
     assert resp.status_code == 200

@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import bias_service, markdown_render, pipeline, prompts, settings_service
+from app import bias_service, markdown_render
+from app import prompts, run_registry, settings_service
 from app.db import get_connection, init_db
 from app.scheduler import DigestScheduler
 
@@ -209,12 +210,19 @@ def create_app() -> FastAPI:
 
     @app.post("/api/prompts/{prompt_id}/run")
     def run_prompt(prompt_id: int):
+        """Start a background digest run and return immediately; poll
+        GET /api/runs/{run_id} for progress and the final result."""
         if prompts.get_prompt(prompt_id) is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
-        try:
-            return pipeline.run_digest(prompt_id)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Digest failed: {exc}")
+        run_id = run_registry.start_run(prompt_id)
+        return {"run_id": run_id, "status": "running"}
+
+    @app.get("/api/runs/{run_id}")
+    def get_run(run_id: str):
+        record = run_registry.get_run(run_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return record
 
     @app.get("/api/prompts/{prompt_id}/summaries")
     def list_summaries(prompt_id: int):

@@ -187,7 +187,8 @@ button.danger:hover {
 
 .field input[type='text'],
 .field input[type='time'],
-.field input:not([type]) {
+.field input:not([type]),
+.field select {
   font: inherit;
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--rule);
@@ -220,6 +221,29 @@ button.danger:hover {
 
 .banner.ok {
   border-left-color: #3c6e47;
+}
+
+.run-progress {
+  border-left-color: var(--vermilion);
+}
+
+.run-progress .run-events {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.run-progress .run-events li {
+  padding: 0.15rem 0;
+  font-size: 0.9rem;
+  border-top: 1px dashed var(--rule);
+}
+
+.run-progress .run-events .stage {
+  font-weight: 600;
+  color: var(--ink-soft);
 }
 
 /* Dashboard ----------------------------------------------------------- */

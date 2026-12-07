@@ -5,9 +5,11 @@ Public API (used by downstream tasks T2/T3/T7):
 - get_setting(key) -> str: value or default; KeyError for unknown keys.
 - set_setting(key, value) -> None: persist; KeyError for unknown keys.
 - get_all_settings() -> dict[str, str]: defaults overlaid with stored values.
+- aggressiveness_caps() -> {max_results, max_keep, max_iterations}: caps for
+  the stored search_aggressiveness level; unknown values fall back to medium.
 
 Known keys: searxng_url, openai_api_key, openai_base_url, chat_model,
-embedding_model.
+embedding_model, search_aggressiveness.
 """
 
 from app.db import get_connection
@@ -18,6 +20,15 @@ DEFAULTS = {
     "openai_base_url": "",
     "chat_model": "",
     "embedding_model": "",
+    "search_aggressiveness": "medium",
+}
+
+# Single source of truth for search_aggressiveness level -> pipeline caps.
+# medium mirrors the pre-existing call-site defaults (20/12/3).
+_AGGRESSIVENESS_CAPS = {
+    "low": {"max_results": 10, "max_keep": 8, "max_iterations": 2},
+    "medium": {"max_results": 20, "max_keep": 12, "max_iterations": 3},
+    "high": {"max_results": 40, "max_keep": 20, "max_iterations": 5},
 }
 
 
@@ -55,3 +66,13 @@ def get_all_settings() -> dict:
     result = dict(DEFAULTS)
     result.update({row["key"]: row["value"] for row in rows if row["key"] in DEFAULTS})
     return result
+
+
+def aggressiveness_caps() -> dict:
+    """Return the pipeline caps for the stored search_aggressiveness level.
+
+    Unknown stored values are tolerated: they degrade to medium so a bad
+    value never crashes a digest run.
+    """
+    level = get_setting("search_aggressiveness")
+    return dict(_AGGRESSIVENESS_CAPS.get(level, _AGGRESSIVENESS_CAPS["medium"]))

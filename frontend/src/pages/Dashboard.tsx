@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
-import type { Dashboard as DashboardData } from '../types';
+import type { Dashboard as DashboardData, RunEvent } from '../types';
 
 export default function Dashboard() {
+  const navigate = useNavigate();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [runningId, setRunningId] = useState<number | null>(null);
+  const [progressEvents, setProgressEvents] = useState<RunEvent[]>([]);
+  // Polling only lives while the page is mounted; a stale poll after
+  // unmount must not touch state or keep requesting.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const load = useCallback(() => {
     api
@@ -41,19 +52,43 @@ export default function Dashboard() {
     setRunningId(id);
     setError('');
     setNotice('');
+    setProgressEvents([]);
     try {
-      const result = await api.runPrompt(id);
-      setNotice(
-        result.agreed_claims.length === 0
-          ? 'The run finished but no claims passed the fact-check pass.'
-          : 'Digest generated. It is listed under recent digests.',
-      );
-      load();
+      const started = await api.startRun(id);
+      await pollRun(started.run_id);
     } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setRunningId(null);
+      if (alive.current) {
+        setError((e as Error).message);
+        setRunningId(null);
+      }
     }
+  }
+
+  // Poll the run record ~1s until it finishes, rendering events as they
+  // arrive. Resolves on done/error; throws only for polling/transport
+  // failures (the run record's own error surfaces via run.error).
+  async function pollRun(runId: string) {
+    for (;;) {
+      if (!alive.current) return;
+      const record = await api.getRun(runId);
+      setProgressEvents(record.events);
+      if (record.status === 'done') {
+        if (record.summary_id !== null) {
+          setNotice(`Digest #${record.summary_id} is ready — opening it…`);
+          navigate(`/summaries/${record.summary_id}`);
+        } else {
+          setNotice('Digest generated. It is listed under recent digests.');
+        }
+        load();
+        break;
+      }
+      if (record.status === 'error') {
+        setError(record.error || 'The run failed without a recorded error.');
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    if (alive.current) setRunningId(null);
   }
 
   return (
@@ -72,6 +107,24 @@ export default function Dashboard() {
       {notice && (
         <div className="banner ok" role="status">
           {notice}
+        </div>
+      )}
+
+      {runningId !== null && (
+        <div className="banner run-progress" role="status" aria-live="polite">
+          <strong>Run in progress…</strong>
+          {progressEvents.length === 0 ? (
+            <p className="notes">Waiting for the first update…</p>
+          ) : (
+            <ul className="run-events">
+              {progressEvents.map((ev) => (
+                <li key={ev.seq}>
+                  <span className="stage">{ev.stage}</span>{' '}
+                  <span className="msg">{ev.message}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

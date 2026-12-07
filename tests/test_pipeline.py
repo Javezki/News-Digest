@@ -222,6 +222,87 @@ def test_run_digest_bias_assessment_llm_only_for_uncached_non_seed_domains(promp
     assert json.loads(row["bias_json"])["bias"] == "left"
 
 
+def test_run_digest_passes_aggressiveness_caps_to_downstream(prompt, monkeypatch):
+    """Each search_aggressiveness level changes the caps received by
+    search_news (max_results), dedupe_and_rank (max_keep), and
+    run_agentic_loop (max_iterations); medium == the pre-existing defaults
+    (20/12/3). Catches caps not wired, wired with wrong level, or wrong tuple."""
+    from app import agentic_loop, bias_service, llm_service, searxng_client, settings_service
+
+    monkeypatch.setattr(
+        bias_service, "assess_article_author",
+        lambda title, url, domain: {"author": "", "author_notes": ""},
+    )
+    monkeypatch.setattr(searxng_client, "search_news", lambda query, **kw: _articles())
+    monkeypatch.setattr(llm_service, "dedupe_and_rank", lambda articles, query, **kw: articles)
+    monkeypatch.setattr(
+        agentic_loop, "run_agentic_loop",
+        lambda articles, topic, authors_by_url=None, **kw: {
+            "agreed_claims": [], "summary": "Digest text",
+            "rejected_claims": [], "sources": [],
+        },
+    )
+
+    expected = {
+        "low": {"max_results": 10, "max_keep": 8, "max_iterations": 2},
+        "medium": {"max_results": 20, "max_keep": 12, "max_iterations": 3},
+        "high": {"max_results": 40, "max_keep": 20, "max_iterations": 5},
+    }
+    for level, caps in expected.items():
+        received = {}
+        settings_service.set_setting("search_aggressiveness", level)
+        monkeypatch.setattr(
+            searxng_client, "search_news",
+            lambda query, **kw: (received.__setitem__("max_results", kw.get("max_results")),
+                                 _articles())[1],
+        )
+        monkeypatch.setattr(
+            llm_service, "dedupe_and_rank",
+            lambda articles, query, **kw: (received.__setitem__("max_keep", kw.get("max_keep")),
+                                           articles)[1],
+        )
+        monkeypatch.setattr(
+            agentic_loop, "run_agentic_loop",
+            lambda articles, topic, authors_by_url=None, **kw: (
+                received.__setitem__("max_iterations", kw.get("max_iterations")),
+                {"agreed_claims": [], "summary": "Digest text",
+                 "rejected_claims": [], "sources": []},
+            )[1],
+        )
+        pipeline.run_digest(prompt.id)
+        assert received == caps, f"level {level!r}: expected {caps}, got {received}"
+
+
+def test_run_digest_unknown_aggressiveness_treated_as_medium(prompt, monkeypatch):
+    """A garbage stored value degrades to the medium caps instead of crashing."""
+    from app import agentic_loop, bias_service, llm_service, searxng_client, settings_service
+
+    monkeypatch.setattr(
+        settings_service, "get_setting",
+        lambda key: "banana" if key == "search_aggressiveness"
+        else settings_service.DEFAULTS[key],
+    )
+    monkeypatch.setattr(bias_service, "assess_article_author",
+                        lambda title, url, domain: {"author": "", "author_notes": ""})
+    received = {}
+    monkeypatch.setattr(
+        searxng_client, "search_news",
+        lambda query, **kw: (received.__setitem__("max_results", kw.get("max_results")),
+                             _articles())[1],
+    )
+    monkeypatch.setattr(llm_service, "dedupe_and_rank", lambda articles, query, **kw: articles)
+    monkeypatch.setattr(
+        agentic_loop, "run_agentic_loop",
+        lambda articles, topic, authors_by_url=None, **kw: {
+            "agreed_claims": [], "summary": "Digest text",
+            "rejected_claims": [], "sources": [],
+        },
+    )
+
+    pipeline.run_digest(prompt.id)
+    assert received["max_results"] == 20
+
+
 def test_run_digest_error_records_error_run(prompt, monkeypatch):
     from app import searxng_client
 
@@ -245,6 +326,10 @@ def test_run_digest_missing_prompt_raises(db_path):
 
 
 def test_run_route_and_summary_routes(db_path, mocked):
+    """/run now starts a background run: it returns {run_id, status} and the
+    summary becomes reachable via the run record + summary endpoints."""
+    import time
+
     from app.main import create_app
 
     app = create_app()
@@ -253,9 +338,21 @@ def test_run_route_and_summary_routes(db_path, mocked):
 
         resp = client.post(f"/api/prompts/{p.id}/run")
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["content"] == "Digest text"
-        assert data["summary_id"] >= 1
+        body = resp.json()
+        assert body["status"] == "running"
+        run_id = body["run_id"]
+
+        record = None
+        deadline = 10.0
+        while deadline > 0:
+            record = client.get(f"/api/runs/{run_id}").json()
+            if record["status"] != "running":
+                break
+            time.sleep(0.02)
+            deadline -= 0.02
+        assert record["status"] == "done"
+        summary_id = record["summary_id"]
+        assert summary_id >= 1
 
         resp = client.get(f"/api/prompts/{p.id}/summaries")
         assert resp.status_code == 200
@@ -263,7 +360,7 @@ def test_run_route_and_summary_routes(db_path, mocked):
         assert len(summaries) == 1
         assert summaries[0]["content"] == "Digest text"
 
-        resp = client.get(f"/api/summaries/{data['summary_id']}")
+        resp = client.get(f"/api/summaries/{summary_id}")
         assert resp.status_code == 200
         body = resp.json()
         assert body["content"] == "Digest text"

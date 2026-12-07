@@ -41,6 +41,40 @@ def test_set_unknown_key_raises(db_path):
         settings_service.set_setting("no_such_key", "v")
 
 
+def test_search_aggressiveness_default_is_medium(db_path):
+    # Catches missing default seeding for the new key.
+    assert settings_service.get_setting("search_aggressiveness") == "medium"
+    assert settings_service.get_all_settings()["search_aggressiveness"] == "medium"
+
+
+def test_search_aggressiveness_set_then_get(db_path):
+    settings_service.set_setting("search_aggressiveness", "high")
+    assert settings_service.get_setting("search_aggressiveness") == "high"
+
+
+def test_aggressiveness_caps_mapping(db_path):
+    # Catches a wrong tuple in the level mapping (medium must equal the
+    # pre-existing defaults 20/12/3).
+    settings_service.set_setting("search_aggressiveness", "low")
+    assert settings_service.aggressiveness_caps() == {
+        "max_results": 10, "max_keep": 8, "max_iterations": 2,
+    }
+    settings_service.set_setting("search_aggressiveness", "high")
+    assert settings_service.aggressiveness_caps()["max_results"] == 40
+    settings_service.set_setting("search_aggressiveness", "medium")
+    assert settings_service.aggressiveness_caps() == {
+        "max_results": 20, "max_keep": 12, "max_iterations": 3,
+    }
+
+
+def test_aggressiveness_caps_unknown_value_falls_back_to_medium(db_path):
+    # Unknown stored values must not crash the pipeline; they degrade to medium.
+    settings_service.set_setting("search_aggressiveness", "banana")
+    assert settings_service.aggressiveness_caps() == {
+        "max_results": 20, "max_keep": 12, "max_iterations": 3,
+    }
+
+
 def test_get_all_settings_includes_defaults_and_overrides(db_path):
     settings_service.set_setting("chat_model", "m1")
     all_settings = settings_service.get_all_settings()
