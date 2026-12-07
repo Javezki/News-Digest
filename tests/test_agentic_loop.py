@@ -3,7 +3,8 @@
 Each test targets a specific failure mode of the researcher/critic loop:
 agreement gating, disagreement rejection, multi-iteration revision,
 max_iterations cap, JSON parse fallbacks, per-claim reasoning passthrough,
-and resolution of source indices into source objects with bias.
+resolution of source indices into source objects with bias, and summary
+citation markers bounded by the deduped top-level source list.
 """
 
 import json
@@ -248,6 +249,94 @@ def test_critic_unparseable_response_is_uncertain(monkeypatch):
     assert result["rejected_claims"] == []
 
 
+def test_map_summary_citations_strips_out_of_range_keeps_valid():
+    """In-range markers are kept (normalized); out-of-range markers are removed."""
+    sources = [{"domain": "a.com"}, {"domain": "b.com"}]
+
+    text = "Fact one[1] and fact two [2], bogus [0], phantom [3], and [ 1 ]."
+    cleaned = agentic_loop._map_summary_citations(text, sources)
+
+    assert cleaned == "Fact one[1] and fact two [2], bogus , phantom , and [1]."
+    # Non-numeric brackets and markdown syntax are untouched.
+    assert agentic_loop._map_summary_citations("**bold** [beta]", sources) == "**bold** [beta]"
+    assert agentic_loop._map_summary_citations("", sources) == ""
+
+
+def test_run_agentic_loop_summary_markers_bounded_by_deduped_sources(monkeypatch):
+    """Summary markers are stripped to the deduped top-level source count."""
+    claims = [
+        {"claim": "First fact", "sources": [0, 1], "confidence": 0.9},
+        {"claim": "Second fact", "sources": [0], "confidence": 0.8},
+    ]
+    chat = _ChatMock([
+        _research_response(claims),
+        _critic_response([
+            {"claim_index": 0, "verdict": "agree", "reason": ""},
+            {"claim_index": 1, "verdict": "agree", "reason": ""},
+        ]),
+        "# Digest\n\n**First** fact[1][2] and second[1][3] but also [5] and [0].",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    result = agentic_loop.run_agentic_loop(ARTICLES, "topic X")
+
+    # Deduped in claim order: article 0 domain first, article 1 domain second;
+    # the second claim's duplicate domain is dropped.
+    assert [s["domain"] for s in result["sources"]] == ["example.com"]
+    assert len(result["sources"]) == 1
+    assert result["summary"].count("[1]") == 2
+    # Out-of-range markers ([2].. beyond 1 source, [0]) are stripped.
+    assert "[2]" not in result["summary"]
+    assert "[5]" not in result["summary"] and "[0]" not in result["summary"]
+
+
+def test_run_agentic_loop_markers_use_deduped_source_order(monkeypatch):
+    """Distinct domains across claims number the top-level list in claim order."""
+    articles = [_article("A", domain="reuters.com"), _article("B", domain="cnn.com")]
+    claims = [
+        {"claim": "First", "sources": [0], "confidence": 0.9},
+        {"claim": "Second", "sources": [0, 1], "confidence": 0.8},
+        {"claim": "Third", "sources": [1], "confidence": 0.7},
+    ]
+    chat = _ChatMock([
+        _research_response(claims),
+        _critic_response([
+            {"claim_index": 0, "verdict": "agree", "reason": ""},
+            {"claim_index": 1, "verdict": "agree", "reason": ""},
+            {"claim_index": 2, "verdict": "agree", "reason": ""},
+        ]),
+        "Digest[1][2]",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    result = agentic_loop.run_agentic_loop(articles, "topic X")
+
+    assert [s["domain"] for s in result["sources"]] == ["reuters.com", "cnn.com"]
+    assert result["summary"] == "Digest[1][2]"
+
+
+def test_summarize_prompt_asks_for_source_numbers(monkeypatch):
+    """The summary prompt provides a numbered source list and asks for [n] source markers."""
+    chat = _ChatMock([
+        _research_response([{"claim": "X", "sources": [0], "confidence": 0.5}]),
+        _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
+        "Digest[1]",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    agentic_loop.run_agentic_loop(ARTICLES, "topic X")
+
+    system_prompt = chat.calls[2][0]["content"]
+    user_prompt = chat.calls[2][1]["content"]
+    # The numbered listing carries the deduped source's domain and url.
+    assert "[1] example.com" in user_prompt
+    assert "https://example.com/Alpha-story" in user_prompt
+    # Prompt asks to cite source numbers after sentences/claims.
+    assert "[n]" in system_prompt
+    assert "[1][3]" in system_prompt
+    assert "supporting source" in system_prompt
+
+
 def test_empty_articles_short_circuit(monkeypatch):
     """No articles -> empty result without any LLM call."""
     chat = _ChatMock([])
@@ -255,5 +344,7 @@ def test_empty_articles_short_circuit(monkeypatch):
 
     result = agentic_loop.run_agentic_loop([], "topic X")
 
-    assert result == {"agreed_claims": [], "summary": "", "rejected_claims": []}
+    assert result == {
+        "agreed_claims": [], "summary": "", "rejected_claims": [], "sources": []
+    }
     assert chat.calls == []

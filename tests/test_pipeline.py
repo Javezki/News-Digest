@@ -54,6 +54,14 @@ def mocked(monkeypatch):
             }],
             "summary": "Digest text",
             "rejected_claims": [{"claim": "c2", "reason": "unverified"}],
+            # Deduped per-claim sources list from the loop drives persisted
+            # top-level sources so UI [n] numbering matches claim citations.
+            "sources": [{
+                "domain": "reuters.com",
+                "url": "https://reuters.com/a",
+                "title": "A",
+                "bias": {"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"},
+            }],
         },
     )
 
@@ -72,8 +80,10 @@ def test_run_digest_happy_path(prompt, mocked):
     assert result["agreed_claims"][0]["claim"] == "c1"
     assert result["agreed_claims"][0]["sources"][0]["domain"] == "reuters.com"
     assert result["rejected_claims"] == [{"claim": "c2", "reason": "unverified"}]
-    assert [s["domain"] for s in result["sources"]] == ["reuters.com", "cnn.com"]
-    assert result["sources"][0]["bias"]["bias"] == "center"  # SEED_BIAS reuters.com
+    # Persisted/served sources are the deduped per-claim list from the loop,
+    # so the UI's [n] citation numbering matches the claims it resolves.
+    assert [s["domain"] for s in result["sources"]] == ["reuters.com"]
+    assert result["sources"][0]["bias"]["bias"] == "center"
     assert result["sources"][0]["url"] == "https://reuters.com/a"
 
     # Summary row persisted with parsed claims and sources.
