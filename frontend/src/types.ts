@@ -31,6 +31,7 @@ export interface Summary {
   prompt_id: number;
   generated_at: string;
   content: string;
+  content_html?: string; // server-rendered markdown; absent on older rows
   agreed_claims: Claim[];
   sources: SummarySource[];
   rejected_claims: { claim: string; reason: string }[];

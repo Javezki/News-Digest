@@ -1,6 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
 import { api } from '../api';
 import BiasBadge from '../BiasBadge';
 import Popover from '../Popover';
@@ -144,6 +143,80 @@ function ClaimEntry({
   );
 }
 
+interface DigestTooltip {
+  n: number;
+  title: string;
+  domain: string;
+  bias: string;
+  factuality: string;
+}
+
+// Server-rendered digest body: `content_html` carries markdown-converted HTML
+// with hoverable <sup class="citation"> markers. The tooltip is driven by
+// delegated hover/focus events on the markers' data attributes.
+function DigestArticle({ summary }: { summary: Summary }) {
+  const [tooltip, setTooltip] = useState<DigestTooltip | null>(null);
+
+  const readMarker = (e: MouseEvent) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>(
+      'sup.citation[data-cite]',
+    );
+    if (!el) {
+      setTooltip(null);
+      return;
+    }
+    setTooltip({
+      n: Number(el.dataset.cite),
+      title: el.dataset.title || el.dataset.domain || 'Source',
+      domain: el.dataset.domain || '',
+      bias: el.dataset.bias || 'unknown',
+      factuality: el.dataset.factuality || 'unknown',
+    });
+  };
+
+  if (!summary.content_html) {
+    // Fallback for rows predating server-side rendering: plain text block.
+    return (
+      <article
+        className="digest"
+        onMouseOver={readMarker}
+        onMouseOut={() => setTooltip(null)}
+        onFocus={() => setTooltip(null)}
+      >
+        {summary.content || 'No digest text was recorded.'}
+      </article>
+    );
+  }
+
+  return (
+    <div className="digest-wrap">
+      <article
+        className="digest"
+        dangerouslySetInnerHTML={{ __html: summary.content_html }}
+        onMouseOver={readMarker}
+        onMouseOut={() => setTooltip(null)}
+        onFocus={() => setTooltip(null)}
+      />
+      {tooltip && (
+        <div className="digest-tooltip" role="tooltip">
+          <span className="src-title">
+            [{tooltip.n}] {tooltip.title}
+          </span>
+          <span className="src-line">
+            {tooltip.domain && (
+              <a href={`https://${tooltip.domain}`} rel="noreferrer" target="_blank">
+                {tooltip.domain}
+              </a>
+            )}
+            <span className="factuality">{tooltip.bias}</span>
+            <span className="factuality">{tooltip.factuality} factuality</span>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SummaryPage() {
   const { id } = useParams();
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -183,13 +256,7 @@ export default function SummaryPage() {
       <h1>Digest #{summary.id}</h1>
       <p className="lede">Generated {summary.generated_at}</p>
 
-      <article className="digest">
-        {summary.content ? (
-          <ReactMarkdown>{summary.content}</ReactMarkdown>
-        ) : (
-          'No digest text was recorded.'
-        )}
-      </article>
+      <DigestArticle summary={summary} />
 
       {summary.agreed_claims.length > 0 && (
         <>
