@@ -166,6 +166,32 @@ button.primary:hover {
   background: #983f27;
 }
 
+/* Section heading with an inline action (e.g. Topics + New topic). */
+.heading-row {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.heading-row h2 {
+  margin: 2rem 0 0.75rem;
+}
+
+.link-button {
+  font: inherit;
+  font-weight: 500;
+  padding: 0.4rem 0.85rem;
+  border-radius: 3px;
+  text-decoration: none;
+  color: #fdfcf9;
+  background: var(--vermilion);
+}
+
+.link-button:hover {
+  background: #983f27;
+  color: #fdfcf9;
+}
+
 button.danger:hover {
   border-color: #8c2418;
   color: #8c2418;
