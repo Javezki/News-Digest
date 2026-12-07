@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from 'react';
@@ -204,6 +205,7 @@ interface DigestTooltip {
   n: number;
   title: string;
   domain: string;
+  url?: string;
   bias: string;
   factuality: string;
   author: string;
@@ -231,6 +233,8 @@ interface DigestModal {
 function DigestArticle({ summary }: { summary: Summary }) {
   const [tooltip, setTooltip] = useState<DigestTooltip | null>(null);
   const [modal, setModal] = useState<DigestModal | null>(null);
+  const closeDigestModal = useCallback(() => setModal(null), []);
+  useEscapeKey(closeDigestModal, modal !== null);
   const hideTimer = useRef<number | undefined>(undefined);
 
   const readMarker = (el: HTMLElement) => {
@@ -249,6 +253,7 @@ function DigestArticle({ summary }: { summary: Summary }) {
       n: Number(el.dataset.cite),
       title: el.dataset.title || el.dataset.domain || 'Source',
       domain: el.dataset.domain || '',
+      url: el.dataset.url || src?.url,
       bias: el.dataset.bias || 'unknown',
       factuality: el.dataset.factuality || 'unknown',
       author: src?.author || '',
@@ -260,13 +265,41 @@ function DigestArticle({ summary }: { summary: Summary }) {
 
   const hideSoon = () => {
     window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setTooltip(null), 120);
+    hideTimer.current = window.setTimeout(() => {
+      setTooltip(null);
+      hideTimer.current = undefined;
+    }, 120);
   };
 
-  const openModal = (e: MouseEvent) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(
-      'sup.citation[data-cite]',
-    );
+  // React focus events bubble through the React tree, not the DOM, so tabbing
+  // out of the portalled tooltip does not trigger the <article>'s onBlur (the
+  // portal's React parent is digest-wrap). Watch document focus while the
+  // tooltip is open and close it once focus leaves both the tooltip and any
+  // citation marker (React's onFocus may have just opened it from a marker).
+  useEffect(() => {
+    if (!tooltip) return;
+    const focusInHandler = () => {
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = undefined;
+      const el = document.activeElement;
+      if (
+        !(el instanceof HTMLElement) ||
+        el.closest('.digest-tooltip') ||
+        el.closest('sup.citation[data-cite]')
+      ) {
+        return;
+      }
+      setTooltip(null);
+    };
+    document.addEventListener('focusin', focusInHandler);
+    return () => {
+      document.removeEventListener('focusin', focusInHandler);
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = undefined;
+    };
+  }, [tooltip !== null]);
+
+  const showModalForMarker = (el: HTMLElement | null) => {
     if (!el) return;
     const n = Number(el.dataset.cite);
     const src = summary.sources[n - 1];
@@ -282,6 +315,25 @@ function DigestArticle({ summary }: { summary: Summary }) {
       authorNotes: src?.author_notes || '',
     });
     setTooltip(null);
+  };
+
+  const openModal = (e: MouseEvent) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>(
+      'sup.citation[data-cite]',
+    );
+    showModalForMarker(el);
+  };
+
+  // The server-rendered <sup> marker is not a <button>, so Enter/Space on a
+  // focused marker must be translated into the same modal-opening action.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = (e.target as HTMLElement).closest<HTMLElement>(
+      'sup.citation[data-cite]',
+    );
+    if (!el) return;
+    e.preventDefault();
+    showModalForMarker(el);
   };
 
   if (!summary.content_html) {
@@ -311,17 +363,28 @@ function DigestArticle({ summary }: { summary: Summary }) {
           ) as HTMLElement | null;
           if (el) readMarker(el);
         }}
-        onBlur={() => setTooltip(null)}
+        onBlur={(e) => {
+          // Keep the tooltip alive when a pointer-triggered click moves focus
+                  // into the portal so the hint button's click is not lost.
+          const next = e.relatedTarget as HTMLElement | null;
+          if (next && next.closest('.digest-tooltip')) return;
+          setTooltip(null);
+        }}
         onClick={openModal}
+        onKeyDown={onKeyDown}
       />
       {tooltip &&
         createPortal(
           <div
             className="digest-tooltip"
-            role="tooltip"
+            role="dialog"
+            aria-label={`Source ${tooltip.n}: ${tooltip.title}`}
             style={{ top: tooltip.top, left: tooltip.left }}
-            onMouseEnter={() => window.clearTimeout(hideTimer.current)}
-            onMouseLeave={() => setTooltip(null)}
+            onMouseEnter={() => {
+              window.clearTimeout(hideTimer.current);
+              hideTimer.current = undefined;
+            }}
+            onMouseLeave={hideSoon}
           >
             <span className="src-title">
               [{tooltip.n}] {tooltip.title}
@@ -329,7 +392,7 @@ function DigestArticle({ summary }: { summary: Summary }) {
             <span className="src-line">
               {tooltip.domain && (
                 <a
-                  href={`https://${tooltip.domain}`}
+                  href={tooltip.url || `https://${tooltip.domain}`}
                   rel="noreferrer"
                   target="_blank"
                 >
@@ -345,9 +408,19 @@ function DigestArticle({ summary }: { summary: Summary }) {
             <span className="src-author">
               {tooltip.author ? `By ${tooltip.author}` : 'Author not recorded'}
             </span>
-            <span className="teaser-hint">
+            <button
+              type="button"
+              className="teaser-hint"
+              onClick={() =>
+                showModalForMarker(
+                  document.body.querySelector<HTMLElement>(
+                    `sup.citation[data-cite="${tooltip.n}"]`,
+                  ),
+                )
+              }
+            >
               Click for publisher &amp; author details
-            </span>
+            </button>
           </div>,
           document.body,
         )}
@@ -415,6 +488,19 @@ function DigestArticle({ summary }: { summary: Summary }) {
   );
 }
 
+// Escape-to-close shared by the claim and source detail modals; only listens
+// while the modal is open.
+function useEscapeKey(onClose: () => void, enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    function onKey(e: globalThis.KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose, enabled]);
+}
+
 function ClaimModal({
   claim,
   onClose,
@@ -422,13 +508,7 @@ function ClaimModal({
   claim: Claim;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeKey(onClose, true);
 
   return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
