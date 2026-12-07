@@ -422,6 +422,17 @@ button.danger:hover {
   color: var(--vermilion);
 }
 
+/* Interactive teaser hint (digest tooltip) keeps the .teaser-hint look but
+   behaves as a button so clicking the hint opens the source details modal. */
+button.teaser-hint {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .claim-entry {
   padding: 1rem 0;
   border-bottom: 1px solid var(--rule);
