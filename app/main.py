@@ -3,14 +3,17 @@
 Run with: uvicorn app.main:app
 
 The UI is a React SPA built by Vite into app/static/ui and served by this
-app: built assets live at /ui/*, and a catch-all route returns the SPA
-index for all other non-API GET paths so client-side routing works.
+app from the site root (vite base is '/'): the build output is mounted at
+"/" so /assets/* resolve, while API routes registered earlier take
+precedence. The root mount falls back to serving the SPA index for GET
+paths with no matching file, so client-side routing keeps working.
 """
 
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import starlette.exceptions
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -245,12 +248,7 @@ def create_app() -> FastAPI:
 
     # --- SPA serving -------------------------------------------------------
 
-    if _UI_DIR.is_dir():
-        app.mount("/ui", StaticFiles(directory=str(_UI_DIR)), name="ui")
-
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    @app.get("/{full_path:path}", response_class=HTMLResponse, include_in_schema=False)
-    def spa_index(full_path: str = ""):
+    def spa_response():
         index = _UI_DIR / "index.html"
         if index.is_file():
             return FileResponse(str(index), media_type="text/html")
@@ -259,6 +257,26 @@ def create_app() -> FastAPI:
             "<!doctype html><html><head><title>News Digest</title></head>"
             "<body><div id=\"root\"></div></body></html>"
         )
+
+    class _SpaStaticFiles(StaticFiles):
+        """Static files that fall back to the SPA index when a GET/HEAD
+        request has no matching file, so client-side routing keeps working
+        while real assets (e.g. /assets/index-*.js) still win. Mounted at
+        the site root after all API routes, which take precedence."""
+
+        async def __call__(self, scope, receive, send):
+            try:
+                await super().__call__(scope, receive, send)
+            except starlette.exceptions.HTTPException as exc:
+                if exc.status_code == 404 and scope.get("method") in ("GET", "HEAD"):
+                    response = spa_response()
+                    await response(scope, receive, send)
+                else:
+                    raise
+
+    if _UI_DIR.is_dir():
+        # Root mount so the Vite build's absolute /assets/* URLs resolve.
+        app.mount("/", _SpaStaticFiles(directory=str(_UI_DIR)), name="ui")
 
     return app
 
