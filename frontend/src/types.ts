@@ -75,10 +75,32 @@ export interface Settings {
   openai_base_url: string;
   chat_model: string;
   embedding_model: string;
+  search_aggressiveness: string; // low | medium | high
 }
 
 export interface DigestResult {
   agreed_claims: Claim[];
   summary: string;
   rejected_claims: { claim: string; reason: string }[];
+}
+
+export interface RunStart {
+  run_id: string;
+  status: string; // always "running" on accept
+}
+
+export interface RunEvent {
+  seq: number;
+  stage: string; // search_started | articles_found | ranking_done | bias_assessing | loop_iteration | summarizing | done | error
+  message: string;
+  ts: string;
+}
+
+export interface RunRecord {
+  id: string;
+  prompt_id: number;
+  status: 'running' | 'done' | 'error';
+  events: RunEvent[];
+  summary_id: number | null;
+  error: string | null;
 }

@@ -1,7 +1,8 @@
 import type {
   Dashboard,
-  DigestResult,
   PromptInfo,
+  RunRecord,
+  RunStart,
   Settings,
   SourceRow,
   Summary,
@@ -42,8 +43,9 @@ export const api = {
     request<{ deleted: number }>(`/api/prompts/${id}/delete`, { method: 'POST' }),
   togglePrompt: (id: number) =>
     request<{ id: number; enabled: boolean }>(`/api/prompts/${id}/toggle`, { method: 'POST' }),
-  runPrompt: (id: number) =>
-    request<DigestResult>(`/api/prompts/${id}/run`, { method: 'POST' }),
+  startRun: (id: number) =>
+    request<RunStart>(`/api/prompts/${id}/run`, { method: 'POST' }),
+  getRun: (runId: string) => request<RunRecord>(`/api/runs/${runId}`),
   summary: (id: number) => request<Summary>(`/api/summaries/${id}`),
   sources: () => request<SourceRow[]>('/api/sources'),
   setExcluded: (domain: string, excluded: boolean) =>

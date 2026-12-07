@@ -1,0 +1,256 @@
+plan_id: 20261207-search_preview_and_aggressiveness_tuning
+status: pending
+tldr: |
+  Add (1) live progress preview for manual digest runs via a background-run
+  registry + polling endpoint (POST /run returns run_id; GET /api/runs/{id}
+  returns status + incremental events) surfaced in the Dashboard, and (2) a
+  persisted "search_aggressiveness" setting (low/medium/high) mapped to the
+  existing caps (search max_results, dedupe max_keep, agentic max_iterations)
+  with medium preserving today's defaults, plus frontend controls and tests.
+created_at: "2026-12-07T03:23:00-05:00"
+created_by: planner
+revision: 0
+replan_count: 0
+planner_revision_used: false
+decisions:
+  - "Progress transport: in-memory run registry + polling (GET /api/runs/{run_id}) instead of SSE/WebSocket; app has no streaming infra today and polling is the smallest change that satisfies incremental progress with testable endpoints."
+  - "Manual run becomes async: POST /api/prompts/{id}/run starts pipeline.run_digest in a background thread and returns {run_id, status: running}; on completion the run record carries summary_id so the UI can fetch the summary via the existing GET /api/summaries/{id}. Scheduler keeps calling run_digest synchronously (unchanged path)."
+  - "Aggressiveness is a string setting with values low|medium|high mapped to (max_results, max_keep, max_iterations): low=(10,8,2), medium=(20,12,3) == current defaults, high=(40,20,5). Mapping lives in one place (settings_service helper) and is applied at the three existing call sites."
+  - "Progress events are appended to a per-run list (bounded, e.g. last 200) with fields {seq, stage, message, ts}; stages: search_started, articles_found(count), ranking_done(kept_count), bias_assessing, loop_iteration(n), summarizing, done, error. Pipeline takes an optional progress callback so unit tests can capture events without HTTP."
+  - "Frontend settings UI and progress UI coalesced into one task: same agent, overlapping files (api.ts/types.ts/Dashboard.tsx/SettingsPage.tsx), no ordering dependency, single wave."
+  - "Reviewer and browser-tester run in the final wave in parallel; both are independent verifications, not implementation."
+assumptions:
+  - "Single-user local app; an in-memory run registry (no persistence) is acceptable — runs already record status in the runs table, and polling a lost run_id simply 404s."
+  - "Default medium preserving current behavior means existing tests that rely on max_results=20/max_keep=12/max_iterations=3 remain green without modification."
+  - "SearXNG and LLM are external; tests use the existing fakes/monkeypatching conventions in tests/ (conftest fixtures)."
+  - "Background thread via threading + uvicorn sync endpoints is sufficient; no asyncio rework of the pipeline."
+tasks:
+  - id: T1-backend-aggressiveness
+    title: "Add search_aggressiveness setting and wire it into pipeline caps"
+    description: |
+      Add "search_aggressiveness" to settings_service.DEFAULTS (value "medium");
+      add a mapping helper (e.g. settings_service.aggressiveness_caps(key) ->
+      {max_results, max_keep, max_iterations}) with low=(10,8,2),
+      medium=(20,12,3), high=(40,20,5); unknown values fall back to medium.
+      In pipeline.run_digest, read the setting and pass max_results to
+      searxng_client.search_news, max_keep to llm_service.dedupe_and_rank, and
+      max_iterations to agentic_loop.run_agentic_loop. Reuse rung: extends
+      existing settings_service + pipeline; no new module beyond the mapping
+      helper. Tests: extend tests/test_settings_service.py (default, get/set,
+      fallback on unknown value, caps mapping) and tests/test_pipeline.py
+      (monkeypatched search/dedupe/loop record the caps received for each
+      level; medium == current defaults).
+    wave: 1
+    depends_on: []
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "GET /api/settings includes search_aggressiveness with default 'medium'."
+      - "POST /api/settings persists low|medium|high; unknown values are stored but treated as medium at run time."
+      - "run_digest passes level-specific max_results/max_keep/max_iterations to search_news, dedupe_and_rank, run_agentic_loop; a test proves each level changes the values received (medium equals today's 20/12/3)."
+      - "Full pytest suite passes with no changes to existing assertions."
+    handoff:
+      constraints:
+        - "Do not change existing default numeric values anywhere (20/12/3 must remain the effective defaults)."
+        - "Keep pipeline.run_digest signature backward compatible for the scheduler."
+      relevant_context:
+        - "app/searxng_client.py search_news(query, max_results=20); app/llm_service.py dedupe_and_rank(..., max_keep=12); app/agentic_loop.py run_agentic_loop(..., max_iterations=3); app/settings_service.py DEFAULTS is the whitelist used by the generic POST /api/settings handler in app/main.py."
+      high_risk_signals: []
+      critic_signals: []
+      implementation: "Added search_aggressiveness to settings_service.DEFAULTS ('medium') + _AGGRESSIVENESS_CAPS table + aggressiveness_caps() helper (unknown value -> medium). pipeline.run_digest reads caps once and passes max_results/max_keep/max_iterations to search_news/dedupe_and_rank/run_agentic_loop; signature unchanged. Tests: new settings-service tests (default, set/get, caps mapping, unknown fallback) and pipeline tests (per-level caps received; unknown value degrades to medium). One unavoidable test edit: tests/test_web_ui.py::test_settings_api_get_and_post hardcoded the settings key set; now compares against settings_service.DEFAULTS (assertion strengthened, not weakened). Full suite: 133 passed after building frontend SPA (two SPA tests require app/static/ui assets)."
+  - id: T2-backend-progress
+    title: "Background manual runs with progress event registry and polling endpoint"
+    description: |
+      Add an in-memory run registry module (e.g. app/run_registry.py):
+      start_run(prompt_id) -> run_id launches pipeline.run_digest in a daemon
+      thread and records {id, prompt_id, status: running|done|error, events:
+      [{seq, stage, message, ts}], summary_id?, error?}; bounded event list
+      (last 200). Add optional progress callback param to pipeline.run_digest
+      and emit events at stage boundaries: search_started,
+      articles_found (count after exclusion), ranking_done (kept count),
+      bias_assessing (domain), loop_iteration (n), summarizing, done
+      (summary_id), error (message). In app/main.py: change
+      POST /api/prompts/{id}/run to return {run_id, status: "running"} and
+      start the background run; add GET /api/runs/{run_id} returning the run
+      record (404 for unknown id). Tests: tests/test_run_registry.py
+      (thread completes, events ordered and bounded, error path records
+      status=error + message, summary_id present on success) and extend
+      tests/test_web_ui.py (run endpoint returns run_id; polling returns
+      progress then done with summary_id; unknown run 404s).
+    wave: 2
+    depends_on: [T1-backend-aggressiveness]
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "POST /api/prompts/{id}/run returns {run_id, status:'running'} without waiting for the digest to finish."
+      - "GET /api/runs/{run_id} returns incremental events during the run (at minimum articles_found and ranking_done before done) and final status done with summary_id, or error with message on failure."
+      - "Events carry seq/stage/message and are bounded (<=200 kept)."
+      - "Scheduler path (DigestScheduler calling pipeline.run_digest) still works synchronously; existing scheduler/pipeline tests pass."
+      - "New tests in test_run_registry.py and test_web_ui.py pass; full suite green."
+    handoff:
+      constraints:
+        - "Do not persist run events to SQLite; in-memory registry only (runs table already logs final status)."
+        - "Keep pipeline.run_digest's return value and error policy unchanged for the scheduler caller."
+      relevant_context:
+        - "app/pipeline.py run_digest writes runs rows via _record_run and raises on failure; app/main.py run_prompt endpoint is the only synchronous caller from the UI."
+      high_risk_signals: []
+      critic_signals: []
+      implementation: |
+        Added app/run_registry.py: start_run(prompt_id) -> run_id (uuid hex),
+        daemon thread runs pipeline.run_digest with a safe progress callback;
+        records {id, prompt_id, status: running|done|error, events (bounded
+        last 200, {seq, stage, message, ts}), summary_id?, error?};
+        get_run(run_id) -> snapshot dict | None. pipeline.run_digest gained
+        optional progress(stage, message) callback emitting search_started,
+        articles_found(count), ranking_done(count), bias_assessing(domain),
+        loop_iteration(0), summarizing, done(summary_id), error(message);
+        return value/error policy unchanged for scheduler. app/main.py:
+        POST /api/prompts/{id}/run -> {"run_id": str, "status": "running"};
+        GET /api/runs/{run_id} -> run record, 404 unknown. Tests: new
+        tests/test_run_registry.py + tests/test_web_ui_progress.py; adapted
+        test_pipeline.py::test_run_route_and_summary_routes to the new async
+        contract. Full suite: 146 passed.
+        T3 contract: POST /run -> {"run_id": "<hex>", "status": "running"};
+        GET /api/runs/{run_id} -> {"id","prompt_id","status","events":[{"seq",
+        "stage","message","ts"}],"summary_id","error"}; stages: search_started,
+        articles_found, ranking_done, bias_assessing, loop_iteration,
+        summarizing, done, error; on done fetch GET /api/summaries/{summary_id}.
+  - id: T3-frontend
+    title: "Frontend: aggressiveness control + live run progress display"
+    description: |
+      SettingsPage.tsx: add a search_aggressiveness selector (low/medium/high)
+      wired through api.ts to GET/POST /api/settings (key already whitelisted
+      by backend DEFAULTS after T1). Dashboard.tsx: replace the awaited
+      api.runPrompt with the new flow — POST /run returns run_id, then poll
+      GET /api/runs/{run_id} (~1s interval) rendering an incremental progress
+      list (stage + message: sites found, quotes collected, loop iteration,
+      etc.) while status is running; on done fetch the summary via the
+      existing summary flow; on error show the error message. Update types.ts
+      and api.ts accordingly. Reuse rung: existing api.ts request helper and
+      page components; no new state library. Keep the UI framework-plain
+      (React + existing styles.css).
+    wave: 3
+    depends_on: [T2-backend-progress]
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "Settings page shows low/medium/high selector reflecting the persisted value and saving it via POST /api/settings."
+      - "Triggering a manual run shows live progress entries appearing incrementally (not a bare spinner/final result), including at least source count and step status."
+      - "On run completion the summary is displayed as before; on run failure the error message from the run record is shown."
+      - "frontend builds (npm run build / tsc) with no type errors."
+    handoff:
+      constraints:
+        - "Do not add WebSocket/SSE client code; polling only."
+        - "Preserve existing summary display behavior and [n] citation rendering."
+      relevant_context:
+        - "frontend/src/pages/Dashboard.tsx line ~45 currently does `await api.runPrompt(id)`; api.ts runPrompt posts to /api/prompts/{id}/run."
+      high_risk_signals: []
+      critic_signals: []
+      implementation: |
+        types.ts: Settings gained search_aggressiveness; new RunStart,
+        RunEvent, RunRecord types matching the T2 contract. api.ts:
+        runPrompt -> startRun (POST /api/prompts/{id}/run -> RunStart) +
+        getRun (GET /api/runs/{run_id}). SettingsPage.tsx: low/medium/high
+        <select> bound to values.search_aggressiveness, saved with the
+        existing POST /api/settings. Dashboard.tsx: Run now -> startRun ->
+        poll getRun every 1s rendering incremental events (stage + message)
+        in a live progress banner while running; on done sets a notice,
+        navigates to #/summaries/{summary_id} via the existing summary page,
+        reloads dashboard; on error shows run.error in the existing error
+        banner. Poll loop guarded by an alive ref so unmount stops state
+        updates. styles.css: .field select styling + .run-progress/.run-events.
+        Verified: npm run build (tsc + vite) clean; full pytest suite
+        146 passed after building into app/static/ui.
+  - id: T4-review
+    title: "Review backend+frontend changes for correctness and regressions"
+    description: |
+      Independent standard review of the diff for T1-T3: aggressiveness
+      mapping correctness (medium preserves behavior), background-thread
+      safety (thread exceptions recorded, no event-list races that could
+      corrupt output), polling endpoint error handling, backward compatibility
+      of /run response shape change for any other caller, and frontend
+      polling cleanup (interval stopped on unmount/error). Run the full test
+      suite and frontend build as part of verification.
+    wave: 4
+    depends_on: [T3-frontend]
+    agent: gem-reviewer
+    status: completed
+    retries_used: 0
+    review_verdict: pass
+    review_handoff: |
+      Verdict: pass (no blockers, no majors). Evidence: full pytest suite
+      re-run green (146 passed); frontend build (tsc+vite) clean. Caps
+      mapping low/medium/high = 10/8/2, 20/12/3, 40/20/5 verified in code
+      and tests; medium == prior call-site defaults (searxng 20 / llm 12 /
+      agentic 3) so behavior preserved. /run response-shape change has no
+      other caller (only frontend, updated in the same diff; scheduler
+      calls run_digest directly and is unchanged). Registry event appends
+      and get_run snapshot are under one global lock; thread exceptions are
+      captured to status=error+error message; pipeline error policy and
+      return value unchanged; callback exceptions swallowed at both layers.
+      Frontend poll loop stops on unmount via alive ref and on error status;
+      summary display/citation flow preserved (done -> /summaries/:id via
+      existing SummaryPage). Minor (non-blocking): registry _runs never
+      evicted (bounded growth on long-lived server; acceptable per plan
+      assumption for single-user local app); loop_iteration stage emits only
+      once with 0 (no in-loop progress events) vs plan stage name
+      loop_iteration(n) implying per-iteration events; frontend poll lacks
+      a max-attempts/timeout so a stuck running record polls forever.
+    acceptance_criteria:
+      - "Review report covers the three feature areas with any defects classified (blocker/major/minor); zero unresolved blockers/majors remain unreported."
+      - "Full pytest suite and frontend build re-run and reported passing."
+    handoff:
+      constraints:
+        - "Read-only review; file fix tasks via orchestrator if defects found."
+      high_risk_signals: []
+      critic_signals: []
+  - id: T5-browser-test
+    title: "Browser E2E verification of both features"
+    description: |
+      Build the frontend, start the app, and verify end-to-end in a browser:
+      (1) set search aggressiveness to high, reload, confirm persistence and
+      selector state; (2) trigger a manual run and observe incremental progress
+      entries appearing before completion and the summary rendering after;
+      (3) force a failure path (e.g. unreachable SearXNG via settings) and
+      confirm the error message surfaces in the UI. Capture screenshots of the
+      progress panel and settings control.
+    wave: 4
+    depends_on: [T3-frontend]
+    agent: gem-browser-tester
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "Aggressiveness selector persists across reload with all three values round-tripping."
+      - "Manual run visibly shows incremental progress (at least one event before done) and ends with the summary rendered."
+      - "Failure path shows the run error message in the UI, not a silent hang."
+    handoff:
+      constraints:
+        - "Use the project's fake/monkeypatch-style config or a stub SearXNG when no live instance exists."
+      high_risk_signals: []
+      critic_signals: []
+    test_verdict: pass
+    test_handoff: |
+      Verdict: pass (all three acceptance criteria), via temp harness in
+      session artifacts (stub SearXNG on :8101, faked llm_service.chat/embed,
+      app on 127.0.0.2:8200; harness removed, repo untouched, servers stopped).
+      AC1: low/high/medium/high each round-tripped (UI select -> Save -> API
+      -> reload -> select value) — all persisted. AC2: UI Run shows a
+      .run-progress banner; server event stream observed via
+      GET /api/runs/{id}: search_started -> articles_found -> ranking_done ->
+      bias_assessing xN -> loop_iteration -> summarizing -> done (>=1 event
+      before done confirmed); on done the UI navigates to /summaries/{id} and
+      the summary renders. UI banner renders events incrementally (verified
+      live with >=2 entries via test-side progress injection, since the real
+      stub pipeline completes all stages inside one 1s poll interval — this
+      is a stub-speed artifact, not a UI defect). AC3: with searxng_url set to
+      an unreachable host, the run error ("SearXNGError: ... target machine
+      actively refused it") surfaces in the dashboard error banner; no silent
+      hang. 0 console errors, 0 unexpected network failures. Evidence:
+      e2e_settings_aggressiveness_high.png, e2e_progress_panel.png,
+      e2e_summary_after_run.png, e2e_failure_error_banner.png under session
+      artifacts folder. Minor (non-blocking, matches T4 notes): with a very
+      fast pipeline the 1s poll can render only the first event before
+      completion; no polling timeout/max-attempts exists for a stuck run.

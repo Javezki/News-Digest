@@ -30,6 +30,8 @@ const FIELDS: { key: keyof Settings; label: string; hint: string }[] = [
   },
 ];
 
+const AGGRESSIVENESS_LEVELS = ['low', 'medium', 'high'] as const;
+
 export default function SettingsPage() {
   const [values, setValues] = useState<Settings | null>(null);
   const [error, setError] = useState('');
@@ -96,6 +98,26 @@ export default function SettingsPage() {
               <span className="notes">{hint}</span>
             </div>
           ))}
+          <div className="field">
+            <label htmlFor="search_aggressiveness">Search aggressiveness</label>
+            <select
+              id="search_aggressiveness"
+              value={values.search_aggressiveness ?? 'medium'}
+              onChange={(e) =>
+                setValues({ ...values, search_aggressiveness: e.target.value })
+              }
+            >
+              {AGGRESSIVENESS_LEVELS.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+            <span className="notes">
+              How hard the pipeline searches: low is quick and narrow, medium is
+              the default, high casts a wider net with more loop iterations.
+            </span>
+          </div>
           <div className="form-actions">
             <button className="primary" type="submit" disabled={saving}>
               {saving ? 'Saving…' : 'Save settings'}
