@@ -48,7 +48,7 @@ def _critic_response(verdicts):
     return json.dumps({"verdicts": verdicts})
 
 
-def test_agreement_path(monkeypatch):
+def test_agreement_path(monkeypatch, db_path):
     """Critic agrees -> claim lands in agreed_claims with resolved sources; loop stops early."""
     chat = _ChatMock([
         _research_response([{"claim": "X happened", "sources": [0], "confidence": 0.9}]),
@@ -78,7 +78,7 @@ def test_agreement_path(monkeypatch):
     assert len(chat.calls) == 3
 
 
-def test_reasoning_passthrough(monkeypatch):
+def test_reasoning_passthrough(monkeypatch, db_path):
     """Per-claim reasoning from the researcher is preserved on agreed claims."""
     chat = _ChatMock([
         _research_response([{
@@ -95,7 +95,7 @@ def test_reasoning_passthrough(monkeypatch):
     assert result["agreed_claims"][0]["reasoning"] == "Two articles corroborate with details."
 
 
-def test_source_resolution_carries_bias_and_skips_bad_indices(monkeypatch):
+def test_source_resolution_carries_bias_and_skips_bad_indices(monkeypatch, db_path):
     """Source indices resolve to objects with bias; out-of-range indices are dropped."""
     articles = [_article("A", domain="reuters.com"), _article("B", domain="cnn.com")]
     chat = _ChatMock([
@@ -148,7 +148,7 @@ def test_uncertain_excluded_from_agreed(monkeypatch):
     assert result["rejected_claims"] == []
 
 
-def test_multi_iteration_revision(monkeypatch):
+def test_multi_iteration_revision(monkeypatch, db_path):
     """Round 1 rejected -> researcher revises -> round 2 agreed; feedback reaches round 2."""
     chat = _ChatMock([
         _research_response([{"claim": "Bad claim", "sources": [0], "confidence": 0.5}]),
@@ -217,7 +217,7 @@ def test_json_parse_fallback_raw_text(monkeypatch):
     ]
 
 
-def test_json_parse_fallback_regex_extraction(monkeypatch):
+def test_json_parse_fallback_regex_extraction(monkeypatch, db_path):
     """JSON embedded in surrounding prose is extracted via regex fallback."""
     prose = 'Sure! Here is the result: {"claims": [{"claim": "Embedded", "sources": [0], "confidence": 0.7}], "summary": "s"} Hope that helps.'
     chat = _ChatMock([
@@ -262,7 +262,7 @@ def test_map_summary_citations_strips_out_of_range_keeps_valid():
     assert agentic_loop._map_summary_citations("", sources) == ""
 
 
-def test_run_agentic_loop_summary_markers_bounded_by_deduped_sources(monkeypatch):
+def test_run_agentic_loop_summary_markers_bounded_by_deduped_sources(monkeypatch, db_path):
     """Summary markers are stripped to the deduped top-level source count."""
     claims = [
         {"claim": "First fact", "sources": [0, 1], "confidence": 0.9},
@@ -290,7 +290,7 @@ def test_run_agentic_loop_summary_markers_bounded_by_deduped_sources(monkeypatch
     assert "[5]" not in result["summary"] and "[0]" not in result["summary"]
 
 
-def test_run_agentic_loop_markers_use_deduped_source_order(monkeypatch):
+def test_run_agentic_loop_markers_use_deduped_source_order(monkeypatch, db_path):
     """Distinct domains across claims number the top-level list in claim order."""
     articles = [_article("A", domain="reuters.com"), _article("B", domain="cnn.com")]
     claims = [
@@ -315,7 +315,7 @@ def test_run_agentic_loop_markers_use_deduped_source_order(monkeypatch):
     assert result["summary"] == "Digest[1][2]"
 
 
-def test_summarize_prompt_asks_for_source_numbers(monkeypatch):
+def test_summarize_prompt_asks_for_source_numbers(monkeypatch, db_path):
     """The summary prompt provides a numbered source list and asks for [n] source markers."""
     chat = _ChatMock([
         _research_response([{"claim": "X", "sources": [0], "confidence": 0.5}]),
