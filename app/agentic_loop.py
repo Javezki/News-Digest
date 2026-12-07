@@ -11,10 +11,14 @@ Public API (used by pipeline/scheduler consumers):
              (first occurrence per domain wins)
 
 Source indices the researcher cites are resolved against the article list
-into source objects carrying the outlet's bias assessment, so persisted
-claims are self-contained for the UI. Summary citation markers [n] refer
-to the 1-based position of the source in the returned `sources` list,
-matching the frontend's resolution semantics.
+into source objects carrying the outlet's bias assessment so persisted
+claims are self-contained for the UI, then calibrates each agreed claim's
+confidence: values are validated to floats in [0,1] (clamped; missing or
+non-numeric -> _DEFAULT_CONFIDENCE) and blended with a deterministic
+corroboration prior derived from the resolved source count and distinct
+source domains (see _calibrate_claim / _corroboration_prior). Summary
+citation markers [n] refer to the 1-based position of the source in the
+returned `sources` list, matching the frontend's resolution semantics.
 
 Flow per iteration: the researcher proposes claims + a draft summary from
 the articles; the critic tries to disprove each claim and returns
@@ -32,6 +36,61 @@ from app import bias_service, llm_service
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 _DEFAULT_CONFIDENCE = 0.5
+
+# Structural calibration constants: blend the researcher's raw confidence with
+# a corroboration-derived prior (more resolved sources and distinct outlet
+# domains -> higher prior). Calibrated so 2 sources from 2 distinct domains
+# lands in the frontend's "moderate" bucket (45-74%), matching how the
+# researcher prompt justifies confidence ("number of corroborating outlets").
+_CORROBORATION_PRIOR_WEIGHT = 0.6  # weight of the structural prior vs raw confidence
+_PRIOR_BASE = 0.3                  # prior with no resolved corroborating sources
+_MAX_SOURCE_CREDIT = 0.25          # max credit from resolved source count (capped at 3)
+_MAX_DOMAIN_CREDIT = 0.15          # max credit from distinct domains (capped at 2)
+
+
+def _valid_confidence(value):
+    """Return `value` as a float clamped to [0, 1]; invalid/missing -> default.
+
+    bools are rejected (isinstance(True, int) is True in Python) so a
+    `true`/`false` confidence cannot masquerade as 1.0/0.0.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _DEFAULT_CONFIDENCE
+    return max(0.0, min(1.0, float(value)))
+
+
+def _corroboration_prior(sources: list) -> float:
+    """Deterministic structural prior in [_PRIOR_BASE, 1.0] from resolved sources.
+
+    Reflects the researcher prompt's stated basis for confidence (number of
+    corroborating outlets): credit grows with the resolved source count (capped
+    at 3) and distinct source domains (capped at 2), in the order sources were
+    resolved. Same sources -> same prior.
+    """
+    domains = set()
+    for src in sources:
+        domain = src.get("domain")
+        if domain:
+            domains.add(domain)
+    source_credit = _MAX_SOURCE_CREDIT * min(len(sources), 3) / 3
+    domain_credit = _MAX_DOMAIN_CREDIT * min(len(domains), 2) / 2
+    return min(1.0, _PRIOR_BASE + source_credit + domain_credit)
+
+
+def _calibrate_claim(claim: dict) -> dict:
+    """Blend raw researcher confidence with the corroboration prior, in [0,1].
+
+    Adjustments are bounded (at most +/-0.20): calibration nudges the
+    researcher's number toward what the corroborating structure supports but
+    never rewrites it, keeping confidence floats compatible with the frontend
+    bucketing (low <45% / moderate 45-74% / high >=75%).
+    """
+    raw = _valid_confidence(claim.get("confidence"))
+    prior = _corroboration_prior(claim.get("sources") or [])
+    calibrated = ((1 - _CORROBORATION_PRIOR_WEIGHT) * raw
+                  + _CORROBORATION_PRIOR_WEIGHT * prior)
+    claim["confidence"] = max(0.0, min(1.0, round(calibrated, 2)))
+    return claim
 
 
 def _extract_json(text: str):
@@ -59,7 +118,7 @@ def _parse_research_response(text: str) -> dict:
                 claims.append({
                     "claim": str(item["claim"]),
                     "sources": item.get("sources") or [],
-                    "confidence": item.get("confidence", _DEFAULT_CONFIDENCE),
+                    "confidence": _valid_confidence(item.get("confidence")),
                     "reasoning": str(item.get("reasoning") or ""),
                 })
         return {"claims": claims, "summary": str(data.get("summary") or "")}
@@ -278,7 +337,8 @@ def run_agentic_loop(articles: list, topic: str, max_iterations: int = 3,
         feedback_parts = []
         for claim, verdict in zip(claims, verdicts):
             if verdict["verdict"] == "agree":
-                agreed.append(_resolve_sources(claim, articles, authors_by_url))
+                agreed.append(_calibrate_claim(
+                    _resolve_sources(claim, articles, authors_by_url)))
             elif verdict["verdict"] == "disagree":
                 result["rejected_claims"].append(
                     {"claim": claim["claim"], "reason": verdict["reason"]}

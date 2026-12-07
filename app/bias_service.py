@@ -3,13 +3,20 @@
 Public API (used by T5/T6/T7 consumers):
 - SEED_BIAS: dict domain -> {bias, media_bias_factuality_rating, notes}.
 - get_bias(domain) -> dict: cached bias_json, else SEED_BIAS, else placeholder.
-- assess_bias(domain) -> dict: LLM assessment cached in sources.bias_json
-  (bias, media_bias_factuality_rating, plus owner/funding markers that may be
-  empty strings); falls back to SEED_BIAS or placeholder on
-  LLMError/unparseable output.
+- assess_bias(domain) -> dict: self-consistency LLM assessment cached in
+  sources.bias_json. Calls llm_service.chat BIAS_SAMPLE_K times per assessment
+  (default 3, env BIAS_SAMPLE_K), per-field majority-votes bias and
+  media_bias_factuality_rating across parsed samples, and records additive
+  keys bias_votes / media_bias_factuality_votes / bias_confidence (agreement,
+  in [0,1]). Existing keys bias/media_bias_factuality_rating/notes/owner/
+  funding carry modal-voted values. Unparseable samples are skipped; on LLM
+  errors or zero parsed samples it falls back to SEED_BIAS or placeholder
+  WITHOUT caching.
 - ensure_assessed(domain) -> dict: get_bias result, running assess_bias only
-  when the domain has no cached bias_json and is not in SEED_BIAS (LLM cost
-  discipline: at most one LLM assessment per domain until manually reassessed).
+  when the domain has no cached bias_json and is not in SEED_BIAS. The cached
+  fast path costs zero LLM calls; an uncached unknown domain costs exactly
+  BIAS_SAMPLE_K llm_service.chat calls (self-consistency sampling) until a
+  successful assessment is cached.
 - assess_article_author(title, url, domain) -> dict: {author, author_notes};
   per-article LLM assessment, NOT cached in sources.bias_json (author data is
   per-article, not per-outlet); never raises (LLM failure yields empty strings).
@@ -19,11 +26,26 @@ Public API (used by T5/T6/T7 consumers):
 """
 
 import json
+import os
+from collections import Counter
 
 from app import llm_service
 from app.db import get_connection
 
 PLACEHOLDER = {"bias": "unknown", "notes": "No bias data available"}
+
+# Self-consistency sampling: assess_bias makes this many llm_service.chat
+# calls per assessment; override with env BIAS_SAMPLE_K (invalid/zero values
+# fall back to the default).
+BIAS_SAMPLE_K = 3
+
+# Stable preference order for deterministic tie-breaking of modal votes:
+# higher index wins ties, so all-distinct responses resolve to the highest-
+# ranked recognized label (bias: left < center < right).
+_BIAS_PREFERENCE_ORDER = [
+    "far-left", "left", "center-left", "center", "center-right", "right", "far-right",
+]
+_FACTUALITY_PREFERENCE_ORDER = ["low", "mixed", "high"]
 
 # Ratings loosely follow Ad Fontes Media-style labels.
 SEED_BIAS = {
@@ -182,24 +204,78 @@ def get_bias(domain: str) -> dict:
     return _fallback(domain)
 
 
-def assess_bias(domain: str) -> dict:
-    """LLM bias assessment cached in sources.bias_json; falls back on failure."""
+def _sample_k() -> int:
+    """Effective sample count: env BIAS_SAMPLE_K if it parses to >= 1, else BIAS_SAMPLE_K."""
     try:
-        raw = llm_service.chat([{"role": "user", "content": _BIAS_PROMPT.format(domain=domain)}])
-        parsed = json.loads(raw)
-        if not isinstance(parsed, dict) or "bias" not in parsed:
-            raise ValueError("missing 'bias' key")
-        result = {
-            "bias": parsed.get("bias", "unknown"),
-            "media_bias_factuality_rating": parsed.get("media_bias_factuality_rating", "unknown"),
-            "notes": parsed.get("notes", ""),
-            "owner": parsed.get("owner", ""),
-            "funding": parsed.get("funding", ""),
-        }
-    except (llm_service.LLMError, ValueError):
-        # Fallback is returned but NOT cached: a transient LLM failure must
-        # not permanently pin a placeholder/seed value; a later run may retry.
+        k = int(os.environ.get("BIAS_SAMPLE_K", ""))
+    except ValueError:
+        return BIAS_SAMPLE_K
+    return k if k >= 1 else BIAS_SAMPLE_K
+
+
+def _modal_vote(values, preference_order):
+    """Deterministic modal vote: highest count wins; ties break by stable
+    preference order (later index beats earlier), then first-seen order for
+    unrecognized labels. Returns the winning value."""
+    counts = Counter(values)
+    if not counts:
+        return None
+    rank = {label: i for i, label in enumerate(preference_order)}
+    return max(counts, key=lambda v: (counts[v], rank.get(v, -1)))
+
+
+def _agreement(value, counts):
+    """Fractional agreement of the modal value with all parsed samples, in [0,1]."""
+    if not counts:
+        return 0.0
+    return counts[value] / sum(counts.values())
+
+
+def assess_bias(domain: str) -> dict:
+    """Self-consistency LLM assessment cached in sources.bias_json.
+
+    Makes _sample_k() llm_service.chat calls per assessment; each response is
+    parsed independently (unparseable samples are skipped), then per-field
+    modal votes decide bias/media_bias_factuality_rating. Per-field vote
+    distributions and agreement-based confidence are recorded as additive
+    bias_json keys. On LLM errors or zero parsed samples the fallback is
+    returned and NOT cached: a transient failure must not permanently pin a
+    placeholder/seed value; a later run may retry.
+    """
+    k = _sample_k()
+    messages = [{"role": "user", "content": _BIAS_PROMPT.format(domain=domain)}]
+    samples = []
+    for _ in range(k):
+        try:
+            raw = llm_service.chat(messages)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict) or "bias" not in parsed:
+                raise ValueError("missing 'bias' key")
+            samples.append(parsed)
+        except (llm_service.LLMError, ValueError):
+            continue  # partial parse failures aggregate over parsed samples
+    if not samples:
         return _fallback(domain)
+
+    bias_values = [s["bias"] for s in samples]
+    factuality_values = [s.get("media_bias_factuality_rating", "unknown") for s in samples]
+    bias_votes = dict(Counter(bias_values))
+    factuality_votes = dict(Counter(factuality_values))
+    bias = _modal_vote(bias_values, _BIAS_PREFERENCE_ORDER)
+    factuality = _modal_vote(factuality_values, _FACTUALITY_PREFERENCE_ORDER)
+    confidence = (_agreement(bias, bias_votes) + _agreement(factuality, factuality_votes)) / 2.0
+
+    result = {
+        "bias": bias,
+        "media_bias_factuality_rating": factuality,
+        # Additive keys: vote distributions and agreement confidence.
+        "bias_votes": bias_votes,
+        "media_bias_factuality_votes": factuality_votes,
+        "bias_confidence": confidence,
+        "notes": next((s.get("notes", "") for s in reversed(samples) if s.get("notes")), ""),
+        "owner": next((s.get("owner", "") for s in reversed(samples) if "owner" in s), ""),
+        "funding": next((s.get("funding", "") for s in reversed(samples) if "funding" in s), ""),
+    }
 
     # Read-modify-write: preserve unrelated cached keys instead of clobbering
     # bias_json wholesale.

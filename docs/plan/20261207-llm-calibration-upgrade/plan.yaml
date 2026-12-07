@@ -1,0 +1,87 @@
+plan_id: 20261207-plan-llm-calibration
+status: completed
+tldr: |
+  Cheapest-upgrade LLM calibration for the two self-assessments, no new dependencies:
+  (1) assess_bias gains self-consistency sampling (k repeated llm_service.chat calls,
+  per-field majority vote, agreement-based confidence recorded as additive bias_json keys);
+  (2) agentic_loop claim confidence gains bounds enforcement plus a structural
+  corroboration-derived calibration signal, keeping the agreed_claims schema and UI intact.
+created_at: "2026-12-07T14:29:39-05:00"
+created_by: planner
+revision: 0
+replan_count: 0
+planner_revision_used: false
+decisions:
+  - "plan_id 20261207-plan-llm-calibration is canonical and matches directory docs/plan/20261207-llm-calibration-upgrade/."
+  - "Two independent implementation tasks, one per module (app/bias_service.py vs app/agentic_loop.py); no shared research needed since discovery confirmed all owners, boundaries, and the LLM entry point; no context cluster because files/owners do not overlap."
+  - "Self-consistency uses repeated llm_service.chat calls (optionally varied temperature) rather than new sampling APIs; llm_service.chat(messages, temperature=0.3) confirmed as the single LLM entry point."
+  - "New bias_json keys are strictly additive; bias/media_bias_factuality_rating/notes/owner/funding keys and frontend consumers (frontend/src/types.ts, frontend/src/pages/SummaryPage.tsx) keep working unchanged."
+  - "No frontend task: agreed_claims schema and existing bias keys are unchanged; frontend confidence bucketing (low <45 / moderate 45-74 / high >=75) works on the clamped [0,1] float."
+  - "Each implementer task owns and runs its own focused tests; no separate tester wave (no independent-verification requirement beyond mocked-chat unit tests)."
+assumptions:
+  - "k is configurable via a module constant with env override (e.g. BIAS_SAMPLE_K), default 3; env parse failures fall back to the default."
+  - "Modal vote ties break deterministically (stable preference order, then first-seen) so repeated runs on identical samples are stable."
+  - "Existing and new tests mock llm_service.chat so no real LLM calls occur."
+tasks:
+  - id: bias-self-consistency
+    title: "Self-consistency sampling for assess_bias"
+    description: |
+      In app/bias_service.py: make assess_bias call llm_service.chat k times (k configurable,
+      default 3, via module constant + env override), parse each response independently, compute
+      per-field majority/modal vote across successfully parsed samples for bias and
+      media_bias_factuality_rating (and any other voted enum fields), and record agreement-based
+      confidence plus per-field vote distributions in the merged bias_json as ADDITIVE keys only
+      (existing keys bias/media_bias_factuality_rating/notes/owner/funding keep their meaning).
+      Preserve failure semantics: LLMError/unparseable output -> current fallback returned but NOT
+      cached; partial parse failure -> aggregate over parsed samples; zero parsed samples -> current
+      fallback. Document in the module docstring that ensure_assessed now costs k LLM calls per
+      uncached unknown domain (the minimum for this design) while the cached fast path is unchanged.
+      Add focused tests in tests/test_bias_service.py mocking llm_service.chat.
+    wave: 1
+    depends_on: []
+    agent: gem-implementer
+    status: done
+    retries_used: 0
+    acceptance_criteria:
+      - "assess_bias performs exactly k llm_service.chat calls (k default 3, configurable) per uncached unknown domain when mocked; existing single-call expectations in tests/test_bias_service.py updated only where behavior intentionally changes."
+      - "Merged bias_json contains per-field vote distributions and an agreement-based confidence key in [0,1]; pre-existing keys bias/media_bias_factuality_rating/notes/owner/funding carry modal-voted values with unchanged semantics for existing consumers."
+      - "On LLMError/unparseable output the current fallback is returned and nothing is written to sources.bias_json; partial parse failures aggregate over parsed samples only; zero parsed samples triggers the fallback."
+      - "ensure_assessed cached fast path unchanged; docstring/comment records the k-calls-per-uncached-domain cost."
+      - "tests/test_bias_service.py passes fully with llm_service.chat mocked, including new tests for modal voting across k samples, agreement/confidence recording, and partial parse failure."
+    handoff:
+      constraints:
+        - "No new dependencies; no frontend changes; additive bias_json keys only."
+        - "Deterministic tie-breaking for modal vote."
+      relevant_context:
+        - "app/bias_service.py: assess_bias (~line 185) catches llm_service.LLMError/ValueError and falls back without caching; _merge_bias_json (~line 147) merges result into sources.bias_json preserving unrelated cached keys; llm_service.chat(messages, temperature=0.3) is the LLM entry point (app/llm_service.py line ~32)."
+      high_risk_signals: []
+      critic_signals: []
+  - id: claim-confidence-calibration
+    title: "Bounds enforcement + structural calibration for agentic claim confidence"
+    description: |
+      In app/agentic_loop.py: validate/aggregate researcher confidence for agreed_claims — enforce
+      bounds [0,1] (clamp), replace missing/non-numeric/invalid confidence with _DEFAULT_CONFIDENCE
+      (0.5), and derive a calibration signal from structure: use the number of resolved corroborating
+      sources and distinct source domains (via _resolve_sources) to adjust or annotate confidence,
+      consistent with the prompt's stated basis (corroborating outlets). agreed_claims keep schema
+      {claim, confidence, reasoning, sources} with confidence a float in [0,1]; any calibration
+      metadata must be additive and optional so frontend/src/pages/SummaryPage.tsx (confidence
+      bucketing <45 / 45-74 / >=75 percent) and frontend/src/types.ts keep working unchanged.
+      Add focused tests in tests/test_agentic_loop.py mocking llm_service.chat.
+    wave: 1
+    depends_on: []
+    agent: gem-implementer
+    status: done
+    retries_used: 0
+    acceptance_criteria:
+      - "Every agreed_claim confidence is a float in [0,1]; out-of-range values clamped; missing/non-numeric confidence replaced with 0.5."
+      - "A structural calibration adjustment or annotation is computed from resolved corroborating source count and distinct domains, and documented; schema {claim, confidence, reasoning, sources} unchanged and frontend types/bucketing unbroken."
+      - "tests/test_agentic_loop.py passes fully with llm_service.chat mocked, including new tests for out-of-range clamping, invalid-value replacement with 0.5, and calibration behavior differing by corroborating-source count/domains."
+    handoff:
+      constraints:
+        - "No new dependencies; no frontend changes; agreed_claims schema keys unchanged."
+        - "Calibration must be deterministic given the same sources."
+      relevant_context:
+        - "app/agentic_loop.py: _DEFAULT_CONFIDENCE = 0.5 (line ~34); claim parsing defaults confidence via item.get('confidence', _DEFAULT_CONFIDENCE) (line ~62) and the fallback claim dict (line ~72); _research prompt asks for confidence float with reasoning citing corroborating outlets (lines ~119-121); _resolve_sources resolves sources per claim."
+      high_risk_signals: []
+      critic_signals: []

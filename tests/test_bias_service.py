@@ -193,7 +193,7 @@ def _cache_bias_json(domain, cached):
 
 
 def test_ensure_assessed_calls_llm_and_caches_for_uncached_domain(db_path, monkeypatch):
-    """Uncached, non-seed outlet gets exactly one LLM assessment, cached for next time."""
+    """Uncached, non-seed outlet gets exactly k LLM samples, cached for next time."""
     calls = []
     llm_response = json.dumps({
         "bias": "right", "media_bias_factuality_rating": "mixed", "notes": "n",
@@ -208,10 +208,13 @@ def test_ensure_assessed_calls_llm_and_caches_for_uncached_domain(db_path, monke
     result = bias_service.ensure_assessed("fresh-outlet.example")
     assert result["bias"] == "right"
 
+    # First assessment costs exactly k samples...
+    assert len(calls) == bias_service.BIAS_SAMPLE_K
+
     # Second call hits the cache: no additional LLM traffic.
     result2 = bias_service.ensure_assessed("fresh-outlet.example")
     assert result2["bias"] == "right"
-    assert len(calls) == 1
+    assert len(calls) == bias_service.BIAS_SAMPLE_K
 
 
 def test_ensure_assessed_skips_llm_for_seed_domain(db_path, monkeypatch):
@@ -249,9 +252,9 @@ def test_ensure_assessed_llm_failure_returns_placeholder_and_allows_retry(db_pat
 
     result = bias_service.ensure_assessed("nowhere.example")
     assert result == {"bias": "unknown", "notes": "No bias data available"}
-    # Failure is not cached: a subsequent run retries the assessment.
+    # Failure is not cached: a subsequent run retries the assessment (k samples per run).
     bias_service.ensure_assessed("nowhere.example")
-    assert len(calls) == 2
+    assert len(calls) == 2 * bias_service.BIAS_SAMPLE_K
 
 
 def test_ensure_assessed_assesses_seed_domain_with_empty_cache(db_path, monkeypatch):
@@ -355,3 +358,152 @@ def test_list_sources_returns_domain_bias_and_excluded(db_path):
     assert by_domain["cnn.com"]["excluded"] is True
     assert by_domain["cnn.com"]["bias"]["bias"] == bias_service.SEED_BIAS["cnn.com"]["bias"]
     assert by_domain["reuters.com"]["excluded"] is False
+
+
+# --- self-consistency sampling (bias-self-consistency task) ---
+
+
+def _sample_chat(responses):
+    """Build a chat stub returning the given responses per call, counting calls."""
+    calls = []
+
+    def chat(messages, temperature=0.3):
+        calls.append(messages)
+        return responses[min(len(calls) - 1, len(responses) - 1)]
+
+    return chat, calls
+
+
+def test_sample_k_env_override(monkeypatch):
+    monkeypatch.setenv("BIAS_SAMPLE_K", "5")
+    assert bias_service._sample_k() == 5
+
+
+def test_sample_k_invalid_env_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("BIAS_SAMPLE_K", "not-a-number")
+    assert bias_service._sample_k() >= 1
+
+
+def test_sample_k_zero_env_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("BIAS_SAMPLE_K", "0")
+    assert bias_service._sample_k() == bias_service.BIAS_SAMPLE_K
+
+
+def test_assess_bias_makes_exactly_k_chat_calls(db_path, monkeypatch):
+    """Each uncached assessment costs exactly k samples (default 3)."""
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 4)
+    responses = [
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"}),
+    ]
+    chat, calls = _sample_chat(responses)
+    monkeypatch.setattr(llm_service, "chat", chat)
+
+    bias_service.assess_bias("vote-count.example")
+    assert len(calls) == 4
+
+
+def test_assess_bias_modal_vote_across_samples(db_path, monkeypatch):
+    """bias/media_bias_factuality_rating carry the per-field modal values."""
+    responses = [
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "high", "notes": "n1", "owner": "O1"}),
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "mixed", "notes": "n2", "owner": "O2"}),
+        json.dumps({"bias": "right", "media_bias_factuality_rating": "high", "notes": "n3", "owner": ""}),
+    ]
+    chat, _ = _sample_chat(responses)
+    monkeypatch.setattr(llm_service, "chat", chat)
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 3)
+
+    result = bias_service.assess_bias("vote.example")
+    # 2/3 center beats 1/3 right; high (2) beats mixed (1) for factuality.
+    assert result["bias"] == "center"
+    assert result["media_bias_factuality_rating"] == "high"
+
+
+def test_assess_bias_vote_tie_breaks_by_preference_order(db_path, monkeypatch):
+    """1 vs 1 tie: bias preference order left < center < right decides."""
+    responses = [
+        json.dumps({"bias": "left", "media_bias_factuality_rating": "high"}),
+        json.dumps({"bias": "right", "media_bias_factuality_rating": "high"}),
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "high"}),
+    ]
+    chat, _ = _sample_chat(responses)
+    monkeypatch.setattr(llm_service, "chat", chat)
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 3)
+
+    # All three distinct: every count is 1 -> deterministic stable preference
+    # order wins (right ranks above center and left).
+    result = bias_service.assess_bias("tie.example")
+    assert result["bias"] == "right"
+
+
+def test_assess_bias_records_vote_distributions_and_confidence(db_path, monkeypatch):
+    """Additive keys: per-field vote counts + agreement confidence in [0,1]."""
+    responses = [
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"}),
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"}),
+        json.dumps({"bias": "center", "media_bias_factuality_rating": "mixed", "notes": "n"}),
+    ]
+    chat, _ = _sample_chat(responses)
+    monkeypatch.setattr(llm_service, "chat", chat)
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 3)
+
+    result = bias_service.assess_bias("dist.example")
+    assert result["bias_votes"] == {"center": 3}
+    assert result["media_bias_factuality_votes"] == {"high": 2, "mixed": 1}
+    # Agreement = (3/3 + 2/3) / 2 ~= 0.833
+    assert 0.0 <= result["bias_confidence"] <= 1.0
+    assert abs(result["bias_confidence"] - ((3 / 3) + (2 / 3)) / 2) < 1e-9
+
+    # Additive keys are persisted in bias_json alongside existing keys.
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("dist.example",)
+        ).fetchone()
+    cached = json.loads(row["bias_json"])
+    assert cached["bias"] == "center"
+    assert cached["bias_votes"] == {"center": 3}
+    assert cached["media_bias_factuality_votes"] == {"high": 2, "mixed": 1}
+    assert 0.0 <= cached["bias_confidence"] <= 1.0
+
+
+def test_assess_bias_partial_parse_failure_aggregates_parsed_samples(db_path, monkeypatch):
+    """Unparseable samples are skipped; parsed samples still vote and cache."""
+    responses = [
+        json.dumps({"bias": "left", "media_bias_factuality_rating": "low", "notes": "n1"}),
+        "totally not json",
+        json.dumps({"bias": "left", "media_bias_factuality_rating": "low", "notes": "n2"}),
+    ]
+    chat, calls = _sample_chat(responses)
+    monkeypatch.setattr(llm_service, "chat", chat)
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 3)
+
+    result = bias_service.assess_bias("partial.example")
+    assert len(calls) == 3
+    assert result["bias"] == "left"
+    assert result["bias_votes"] == {"left": 2}
+    assert result["bias_confidence"] == 1.0
+
+
+def test_assess_bias_zero_parsed_samples_falls_back_without_caching(db_path, monkeypatch):
+    """Every sample unparseable: fallback returned, nothing written to bias_json."""
+    chat, calls = _sample_chat(["garbage one", "garbage two", "garbage three"])
+    monkeypatch.setattr(llm_service, "chat", chat)
+    monkeypatch.setattr(bias_service, "BIAS_SAMPLE_K", 3)
+
+    result = bias_service.assess_bias("allgarbage.example")
+    assert len(calls) == 3
+    assert result == {"bias": "unknown", "notes": "No bias data available"}
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("allgarbage.example",)
+        ).fetchone()
+    assert row is None  # failure not cached
+
+
+def test_assess_bias_llm_error_still_falls_back_after_all_samples(db_path, monkeypatch):
+    def boom(messages, temperature=0.3):
+        raise llm_service.LLMError("down")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+    result = bias_service.assess_bias("cnn.com")
+    assert result["bias"] == bias_service.SEED_BIAS["cnn.com"]["bias"]
