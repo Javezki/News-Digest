@@ -1,10 +1,15 @@
 """Bounded researcher/critic agentic loop for digest generation.
 
-Public API (used by T6/T7 consumers):
+Public API (used by pipeline/scheduler consumers):
 - run_agentic_loop(articles, topic, max_iterations=3) -> dict with keys:
-    agreed_claims: list of {claim, sources, confidence}
+    agreed_claims: list of {claim, confidence, reasoning,
+                            sources: [{domain, url, title, bias}]}
     summary: str (generated from agreed_claims only; "" when none)
     rejected_claims: list of {claim, reason}
+
+Source indices the researcher cites are resolved against the article list
+into source objects carrying the outlet's bias assessment, so persisted
+claims are self-contained for the UI.
 
 Flow per iteration: the researcher proposes claims + a draft summary from
 the articles; the critic tries to disprove each claim and returns
@@ -18,7 +23,7 @@ app.llm_service.chat().
 import json
 import re
 
-from app import llm_service
+from app import bias_service, llm_service
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 _DEFAULT_CONFIDENCE = 0.5
@@ -50,6 +55,7 @@ def _parse_research_response(text: str) -> dict:
                     "claim": str(item["claim"]),
                     "sources": item.get("sources") or [],
                     "confidence": item.get("confidence", _DEFAULT_CONFIDENCE),
+                    "reasoning": str(item.get("reasoning") or ""),
                 })
         return {"claims": claims, "summary": str(data.get("summary") or "")}
     # Fallback: treat the raw text as a single claim.
@@ -57,7 +63,9 @@ def _parse_research_response(text: str) -> dict:
     if not raw:
         return {"claims": [], "summary": ""}
     return {
-        "claims": [{"claim": raw, "sources": [], "confidence": _DEFAULT_CONFIDENCE}],
+        "claims": [
+            {"claim": raw, "sources": [], "confidence": _DEFAULT_CONFIDENCE, "reasoning": ""}
+        ],
         "summary": "",
     }
 
@@ -103,7 +111,10 @@ def _research(articles: list, topic: str, feedback: str = "") -> dict:
         {"role": "system", "content": (
             "You are a careful news researcher. Respond ONLY with JSON of the form "
             '{"claims": [{"claim": str, "sources": [article indices], '
-            '"confidence": float}], "summary": str}.'
+            '"confidence": float, "reasoning": str}], "summary": str}. '
+            'Each "reasoning" is a 1-2 sentence explanation of why you assigned '
+            'that confidence level (e.g. number of corroborating outlets, quality '
+            'of evidence).'
         )},
         {"role": "user", "content": (
             f"Topic: {topic}\nArticles:\n{listing}\n"
@@ -111,6 +122,27 @@ def _research(articles: list, topic: str, feedback: str = "") -> dict:
         )},
     ]
     return _parse_research_response(llm_service.chat(messages))
+
+
+def _resolve_sources(claim: dict, articles: list) -> dict:
+    """Replace a claim's article-index sources with resolved source objects.
+
+    Out-of-range or non-integer indices are dropped; each resolved source
+    carries domain, url, title and the outlet's bias assessment.
+    """
+    resolved = []
+    for idx in claim.get("sources") or []:
+        if not isinstance(idx, int) or not (0 <= idx < len(articles)):
+            continue
+        article = articles[idx]
+        resolved.append({
+            "domain": article.domain,
+            "url": article.url,
+            "title": article.title,
+            "bias": bias_service.get_bias(article.domain),
+        })
+    claim["sources"] = resolved
+    return claim
 
 
 def _critique(articles: list, topic: str, claims: list) -> list:
@@ -172,7 +204,7 @@ def run_agentic_loop(articles: list, topic: str, max_iterations: int = 3) -> dic
         feedback_parts = []
         for claim, verdict in zip(claims, verdicts):
             if verdict["verdict"] == "agree":
-                agreed.append(claim)
+                agreed.append(_resolve_sources(claim, articles))
             elif verdict["verdict"] == "disagree":
                 result["rejected_claims"].append(
                     {"claim": claim["claim"], "reason": verdict["reason"]}

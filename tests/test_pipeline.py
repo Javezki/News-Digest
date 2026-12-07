@@ -41,7 +41,17 @@ def mocked(monkeypatch):
     monkeypatch.setattr(
         agentic_loop, "run_agentic_loop",
         lambda articles, topic, **kw: {
-            "agreed_claims": [{"claim": "c1", "sources": [0], "confidence": 0.9}],
+            "agreed_claims": [{
+                "claim": "c1",
+                "confidence": 0.9,
+                "reasoning": "corroborated",
+                "sources": [{
+                    "domain": "reuters.com",
+                    "url": "https://reuters.com/a",
+                    "title": "A",
+                    "bias": {"bias": "center", "media_bias_factuality_rating": "high", "notes": "n"},
+                }],
+            }],
             "summary": "Digest text",
             "rejected_claims": [{"claim": "c2", "reason": "unverified"}],
         },
@@ -59,7 +69,8 @@ def test_run_digest_happy_path(prompt, mocked):
     result = pipeline.run_digest(prompt.id)
 
     assert result["content"] == "Digest text"
-    assert result["agreed_claims"] == [{"claim": "c1", "sources": [0], "confidence": 0.9}]
+    assert result["agreed_claims"][0]["claim"] == "c1"
+    assert result["agreed_claims"][0]["sources"][0]["domain"] == "reuters.com"
     assert result["rejected_claims"] == [{"claim": "c2", "reason": "unverified"}]
     assert [s["domain"] for s in result["sources"]] == ["reuters.com", "cnn.com"]
     assert result["sources"][0]["bias"]["bias"] == "center"  # SEED_BIAS reuters.com

@@ -1,36 +1,42 @@
 # News Digest App
 
-Generates daily news digests for user-defined topics. Articles are fetched from a self-hosted [SearXNG](https://docs.searxng.org/) instance, deduplicated and ranked by an LLM, then summarized through a bounded researcher/critic agentic loop: the researcher proposes claims and a draft summary, the critic tries to disprove each claim, and only agreed claims make it into the final digest. Source domains get bias assessments, and excluded domains are filtered out.
+Generates daily news digests for user-defined topics. Articles are fetched from a self-hosted [SearXNG](https://docs.searxng.org/) instance, deduplicated and ranked by an LLM, then summarized through a bounded researcher/critic agentic loop: the researcher proposes claims and a draft summary, the critic tries to disprove each claim, and only agreed claims make it into the final digest. Every claim carries a confidence rating with a plain-language reasoning blurb and resolved supporting sources (domain, article, outlet bias). The web UI is a React + TypeScript single-page app (Vite) served by FastAPI alongside the JSON API.
 
 ## Architecture
 
 ```
 app/
-  main.py            FastAPI app factory, web UI + JSON API routes
+  main.py            FastAPI app factory: JSON API + serves the built SPA
   db.py              SQLite layer (prompts, settings, summaries, sources, runs)
   settings_service.py  key/value settings with defaults
   prompts.py         prompt CRUD (topic, run_time, enabled)
   searxng_client.py  SearXNG search (format=json)
   llm_service.py     OpenAI chat/embeddings, dedupe_and_rank
   bias_service.py    per-domain bias assessment, exclusion flags
-  agentic_loop.py    researcher/critic loop, agreement-gated claims
+  agentic_loop.py    researcher/critic loop; claims carry reasoning + resolved sources
   pipeline.py        search -> dedupe/rank -> bias -> loop -> persist
   scheduler.py       APScheduler BackgroundScheduler, daily cron per prompt
-  templates/         Jinja2 pages (dashboard, prompt form, summary, sources, settings)
-  static/            CSS/JS (run-now, delete, toggle buttons)
+  static/ui/         Vite build output (generated; served at /ui, SPA catch-all at /)
+frontend/
+  src/               React 18 + TypeScript SPA (React Router, shared API types)
+    pages/           Dashboard, PromptForm, SummaryPage, SourcesPage, SettingsPage
+    api.ts           typed fetch wrappers for every JSON endpoint
+    BiasBadge.tsx    the blue->red bias color scale used everywhere
+    Popover.tsx      keyboard/mouse-accessible popover (claim sources + confidence)
 ```
 
-Pipeline flow (`app/pipeline.py`): `search_news` -> `dedupe_and_rank` -> `ensure_source`/`get_bias` per article -> `run_agentic_loop` -> persist summary + run log.
+Pipeline flow (`app/pipeline.py`): `search_news` -> `dedupe_and_rank` -> `ensure_source`/`get_bias` per article -> `run_agentic_loop` -> persist summary + run log. Claims are persisted as `{claim, confidence, reasoning, sources: [{domain, url, title, bias}]}`; `GET /api/summaries/{id}` degrades gracefully for older rows whose claim sources were article indices or plain strings.
 
 ## Setup
 
-Requires Python 3 with pip.
+Requires Python 3 with pip, and Node.js 18+ for the frontend.
 
 ```bash
 pip install -r requirements.txt
+cd frontend && npm install && npm run build   # outputs to app/static/ui
 ```
 
-Dependencies: fastapi, uvicorn, apscheduler, httpx, openai, jinja2, pytest.
+Backend dependencies: fastapi, uvicorn, apscheduler, httpx, openai, pytest.
 
 ## Configuration
 
@@ -50,17 +56,21 @@ Settings are stored in SQLite and can also be read/updated via `GET/POST /api/se
 
 ## Running
 
+Build the frontend once (`npm run build` in `frontend/`), then:
+
 ```bash
 python -m uvicorn app.main:app
 ```
 
-Then open http://127.0.0.1:8000.
+Then open http://127.0.0.1:8000. FastAPI serves the SPA from `app/static/ui` and returns its index for all non-API paths, so client-side routing works. During frontend development, run `npm run dev` in `frontend/` for hot reload against the API.
 
 - **Dashboard (`/`)**: list of prompts with **Run now**, delete, and enable/disable toggle; recent summaries.
 - **New/Edit prompt**: topic + daily run time (`HH:MM`) + enabled flag.
-- **Summary page (`/summaries/{id}`)**: digest content, agreed claims, and sources.
-- **Sources page (`/sources`)**: per-domain bias assessment; exclude/unexclude domains (excluded domains are skipped in future digests).
+- **Summary page (`/summaries/{id}`)**: digest narrative, checked claims with hover/focus popovers showing supporting sources (domain, article, bias badge, factuality, notes) and the confidence reasoning blurb; sources section with bias badges on entry.
+- **Sources page (`/sources`)**: per-domain bias badge, factuality rating, and notes; exclude/unexclude domains (excluded domains are skipped in future digests); re-assess a domain on demand.
 - **Settings page (`/settings`)**: configuration above.
+
+The bias color scale (far-left blue through far-right red, distinct grey center) is the interface's central visual element and appears consistently on badges, popovers, and the Sources page.
 
 ## Scheduling
 

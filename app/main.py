@@ -2,47 +2,26 @@
 
 Run with: uvicorn app.main:app
 
-Routes (T6):
-- GET  /health
-- POST /api/prompts/{id}/run      -> run the digest synchronously
-- GET  /api/prompts/{id}/summaries -> stored summaries for a prompt
-- GET  /api/summaries/{id}        -> full summary with sources + bias
-
-Routes (T7 web UI):
-- GET  /                          -> dashboard (prompts + recent summaries)
-- GET  /prompts/new               -> create-prompt form
-- POST /prompts/new               -> save new prompt
-- GET  /prompts/{id}/edit         -> edit-prompt form
-- POST /prompts/{id}/edit        -> save prompt edits
-- GET  /summaries/{id}            -> summary view page
-- GET  /sources                   -> sources page with bias info
-- GET  /settings                  -> settings form
-- POST /settings                  -> save settings
-- GET  /api/settings              -> all settings as JSON
-- POST /api/settings              -> update settings (JSON body)
-- GET  /api/sources               -> list sources with bias
-- POST /api/sources/{domain}/exclude -> {excluded: bool}
-- POST /api/sources/{domain}/assess  -> LLM bias assessment
-- GET  /api/prompts/{id}/edit     -> prompt fields as JSON
-- POST /api/prompts/{id}/delete   -> delete prompt
-- POST /api/prompts/{id}/toggle   -> toggle enabled flag
+The UI is a React SPA built by Vite into app/static/ui and served by this
+app: built assets live at /ui/*, and a catch-all route returns the SPA
+index for all other non-API GET paths so client-side routing works.
 """
 
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
 from app import bias_service, pipeline, prompts, settings_service
 from app.db import get_connection, init_db
 from app.scheduler import DigestScheduler
 
-_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _STATIC_DIR = Path(__file__).parent / "static"
+_UI_DIR = _STATIC_DIR / "ui"
 
 
 @asynccontextmanager
@@ -55,6 +34,30 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         scheduler.shutdown()
+
+
+class PromptPayload(BaseModel):
+    topic: str = ""
+    run_time: str = "09:00"
+    enabled: bool = True
+
+
+# Update payload keeps omitted fields as None so they are left unchanged
+# (prompts.update_prompt only applies fields that are not None).
+class PromptUpdate(BaseModel):
+    topic: str | None = None
+    run_time: str | None = None
+    enabled: bool | None = None
+
+
+def _prompt_dict(p) -> dict:
+    return {
+        "id": p.id,
+        "topic": p.topic,
+        "run_time": p.run_time,
+        "enabled": p.enabled,
+        "created_at": p.created_at,
+    }
 
 
 def _row_to_summary(row) -> dict:
@@ -71,122 +74,54 @@ def _row_to_summary(row) -> dict:
     }
 
 
+def _resolve_legacy_claim_sources(claims, top_sources):
+    """Upgrade old persisted claims whose sources are article indices or
+    domain strings into {domain, url, title?, bias?} objects."""
+    by_domain = {s.get("domain"): s for s in top_sources if isinstance(s, dict)}
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        resolved = []
+        for src in claim.get("sources") or []:
+            if isinstance(src, dict):
+                resolved.append(src)
+            elif isinstance(src, int) and 0 <= src < len(top_sources):
+                top = top_sources[src]
+                if isinstance(top, dict):
+                    resolved.append(dict(top))
+            elif isinstance(src, str):
+                resolved.append({"domain": src})
+        claim["sources"] = resolved
+        claim.setdefault("reasoning", "")
+    return claims
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="News Digest", lifespan=lifespan)
-    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
-    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.get("/health")
     def health():
         return {"status": "ok"}
 
-    # --- Web UI pages ----------------------------------------------------
-
-    @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request):
+    @app.get("/api/dashboard")
+    def api_dashboard():
         with get_connection() as conn:
-            summary_rows = conn.execute(
-                "SELECT id, prompt_id, generated_at FROM summaries ORDER BY id DESC LIMIT 10"
+            rows = conn.execute(
+                "SELECT s.id, s.prompt_id, s.generated_at, p.topic "
+                "FROM summaries s LEFT JOIN prompts p ON p.id = s.prompt_id "
+                "ORDER BY s.id DESC LIMIT 10"
             ).fetchall()
-        return templates.TemplateResponse(
-            request,
-            "dashboard.html",
+        recent = [
             {
-                "prompts": prompts.list_prompts(),
-                "summaries": [dict(r) for r in summary_rows],
-            },
-        )
-
-    @app.get("/prompts/new", response_class=HTMLResponse)
-    def prompt_form_new(request: Request):
-        return templates.TemplateResponse(
-            request,
-            "prompt_form.html",
-            {"prompt": None, "action": "New", "form_action": "/prompts/new"},
-        )
-
-    @app.post("/prompts/new")
-    def prompt_create(topic: str = Form(...), run_time: str = Form(...), enabled: str = Form(None)):
-        try:
-            prompts.create_prompt(topic, run_time, enabled=bool(enabled))
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        return RedirectResponse("/", status_code=303)
-
-    @app.get("/prompts/{prompt_id}/edit", response_class=HTMLResponse)
-    def prompt_form_edit(request: Request, prompt_id: int):
-        prompt = prompts.get_prompt(prompt_id)
-        if prompt is None:
-            raise HTTPException(status_code=404, detail="Prompt not found")
-        return templates.TemplateResponse(
-            request,
-            "prompt_form.html",
-            {"prompt": prompt, "action": "Edit", "form_action": f"/prompts/{prompt_id}/edit"},
-        )
-
-    @app.post("/prompts/{prompt_id}/edit")
-    def prompt_update(prompt_id: int, topic: str = Form(...), run_time: str = Form(...), enabled: str = Form(None)):
-        try:
-            prompts.update_prompt(prompt_id, topic=topic, run_time=run_time, enabled=bool(enabled))
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Prompt not found")
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        return RedirectResponse("/", status_code=303)
-
-    @app.get("/summaries/{summary_id}", response_class=HTMLResponse)
-    def summary_page(request: Request, summary_id: int):
-        with get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM summaries WHERE id = ?", (summary_id,)
-            ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Summary not found")
-        summary = _row_to_summary(row)
-        try:
-            summary["sources"] = json.loads(row["sources_json"])
-        except (TypeError, ValueError):
-            summary["sources"] = []
-        # Rejected claims are not persisted; derive them from the run log if possible.
-        summary["rejected_claims"] = []
-        return templates.TemplateResponse(request, "summary.html", {"summary": summary})
-
-    @app.get("/sources", response_class=HTMLResponse)
-    def sources_page(request: Request):
-        return templates.TemplateResponse(
-            request, "sources.html", {"sources": bias_service.list_sources()}
-        )
-
-    @app.get("/settings", response_class=HTMLResponse)
-    def settings_page(request: Request):
-        return templates.TemplateResponse(
-            request,
-            "settings.html",
-            {
-                "settings": settings_service.get_all_settings(),
-                "saved": request.query_params.get("saved") == "1",
-            },
-        )
-
-    @app.post("/settings")
-    def settings_save(
-        searxng_url: str = Form(""),
-        openai_api_key: str = Form(""),
-        openai_base_url: str = Form(""),
-        chat_model: str = Form(""),
-        embedding_model: str = Form(""),
-    ):
-        for key, value in {
-            "searxng_url": searxng_url,
-            "openai_api_key": openai_api_key,
-            "openai_base_url": openai_base_url,
-            "chat_model": chat_model,
-            "embedding_model": embedding_model,
-        }.items():
-            settings_service.set_setting(key, value)
-        return RedirectResponse("/settings?saved=1", status_code=303)
-
-    # --- API: settings ----------------------------------------------------
+                "id": r["id"],
+                "prompt_id": r["prompt_id"],
+                "topic": r["topic"] or "",
+                "generated_at": r["generated_at"],
+            }
+            for r in rows
+        ]
+        return {"prompts": [_prompt_dict(p) for p in prompts.list_prompts()],
+                "recent_summaries": recent}
 
     @app.get("/api/settings")
     def api_settings_get():
@@ -198,8 +133,6 @@ def create_app() -> FastAPI:
             if key in settings_service.DEFAULTS:
                 settings_service.set_setting(key, value)
         return settings_service.get_all_settings()
-
-    # --- API: sources ------------------------------------------------------
 
     @app.get("/api/sources")
     def api_sources_list():
@@ -216,7 +149,32 @@ def create_app() -> FastAPI:
     def api_source_assess(domain: str):
         return {"domain": domain, "bias": bias_service.assess_bias(domain)}
 
-    # --- API: prompt helpers ------------------------------------------------
+    @app.get("/api/prompts/{prompt_id}")
+    def api_prompt_get(prompt_id: int):
+        prompt = prompts.get_prompt(prompt_id)
+        if prompt is None:
+            raise HTTPException(status_code=404, detail="Prompt not found")
+        return _prompt_dict(prompt)
+
+    @app.post("/api/prompts")
+    def api_prompt_create(payload: PromptPayload):
+        try:
+            prompt = prompts.create_prompt(payload.topic, payload.run_time, payload.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return _prompt_dict(prompt)
+
+    @app.post("/api/prompts/{prompt_id}/update")
+    def api_prompt_update(prompt_id: int, payload: PromptUpdate):
+        try:
+            prompt = prompts.update_prompt(
+                prompt_id, topic=payload.topic, run_time=payload.run_time, enabled=payload.enabled
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Prompt not found")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return _prompt_dict(prompt)
 
     @app.get("/api/prompts/{prompt_id}/edit")
     def api_prompt_edit(prompt_id: int):
@@ -279,7 +237,28 @@ def create_app() -> FastAPI:
             summary["sources"] = json.loads(row["sources_json"])
         except (TypeError, ValueError):
             summary["sources"] = []
+        summary["rejected_claims"] = []
+        summary["agreed_claims"] = _resolve_legacy_claim_sources(
+            summary["agreed_claims"], summary["sources"]
+        )
         return summary
+
+    # --- SPA serving -------------------------------------------------------
+
+    if _UI_DIR.is_dir():
+        app.mount("/ui", StaticFiles(directory=str(_UI_DIR)), name="ui")
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    @app.get("/{full_path:path}", response_class=HTMLResponse, include_in_schema=False)
+    def spa_index(full_path: str = ""):
+        index = _UI_DIR / "index.html"
+        if index.is_file():
+            return FileResponse(str(index), media_type="text/html")
+        # Pre-build fallback so API-only deployments and tests still work.
+        return HTMLResponse(
+            "<!doctype html><html><head><title>News Digest</title></head>"
+            "<body><div id=\"root\"></div></body></html>"
+        )
 
     return app
 

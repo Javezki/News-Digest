@@ -2,7 +2,8 @@
 
 Each test targets a specific failure mode of the researcher/critic loop:
 agreement gating, disagreement rejection, multi-iteration revision,
-max_iterations cap, and JSON parse fallbacks.
+max_iterations cap, JSON parse fallbacks, per-claim reasoning passthrough,
+and resolution of source indices into source objects with bias.
 """
 
 import json
@@ -13,11 +14,11 @@ from app import agentic_loop
 from app.searxng_client import Article
 
 
-def _article(title):
+def _article(title, domain="example.com"):
     return Article(
         title=title,
-        url=f"https://example.com/{title.replace(' ', '-')}",
-        domain="example.com",
+        url=f"https://{domain}/{title.replace(' ', '-')}",
+        domain=domain,
         content_snippet=f"snippet about {title}",
     )
 
@@ -47,7 +48,7 @@ def _critic_response(verdicts):
 
 
 def test_agreement_path(monkeypatch):
-    """Critic agrees -> claim lands in agreed_claims; loop stops early (3 calls, not 7)."""
+    """Critic agrees -> claim lands in agreed_claims with resolved sources; loop stops early."""
     chat = _ChatMock([
         _research_response([{"claim": "X happened", "sources": [0], "confidence": 0.9}]),
         _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
@@ -58,12 +59,59 @@ def test_agreement_path(monkeypatch):
     result = agentic_loop.run_agentic_loop(ARTICLES, "topic X")
 
     assert result["agreed_claims"] == [
-        {"claim": "X happened", "sources": [0], "confidence": 0.9}
+        {
+            "claim": "X happened",
+            "confidence": 0.9,
+            "reasoning": "",
+            "sources": [{
+                "domain": "example.com",
+                "url": "https://example.com/Alpha-story",
+                "title": "Alpha story",
+                "bias": agentic_loop.bias_service.get_bias("example.com"),
+            }],
+        }
     ]
     assert result["rejected_claims"] == []
     assert result["summary"] == "Final digest summary"
     # Early stop: 1 research + 1 critic + 1 summary; no extra iterations.
     assert len(chat.calls) == 3
+
+
+def test_reasoning_passthrough(monkeypatch):
+    """Per-claim reasoning from the researcher is preserved on agreed claims."""
+    chat = _ChatMock([
+        _research_response([{
+            "claim": "X happened", "sources": [0], "confidence": 0.85,
+            "reasoning": "Two articles corroborate with details.",
+        }]),
+        _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
+        "Summary",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    result = agentic_loop.run_agentic_loop(ARTICLES, "topic X")
+
+    assert result["agreed_claims"][0]["reasoning"] == "Two articles corroborate with details."
+
+
+def test_source_resolution_carries_bias_and_skips_bad_indices(monkeypatch):
+    """Source indices resolve to objects with bias; out-of-range indices are dropped."""
+    articles = [_article("A", domain="reuters.com"), _article("B", domain="cnn.com")]
+    chat = _ChatMock([
+        _research_response([{"claim": "X", "sources": [0, 99, "bogus"], "confidence": 0.7}]),
+        _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
+        "Summary",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    result = agentic_loop.run_agentic_loop(articles, "topic X")
+
+    sources = result["agreed_claims"][0]["sources"]
+    assert len(sources) == 1
+    assert sources[0]["domain"] == "reuters.com"
+    assert sources[0]["title"] == "A"
+    assert sources[0]["url"] == "https://reuters.com/A"
+    assert sources[0]["bias"]["bias"] == "center"  # SEED_BIAS reuters.com
 
 
 def test_disagreement_path(monkeypatch):
@@ -121,6 +169,20 @@ def test_multi_iteration_revision(monkeypatch):
     assert "no support" in chat.calls[2][1]["content"]
 
 
+def test_research_prompt_requests_reasoning(monkeypatch):
+    """The researcher system prompt must ask for per-claim reasoning."""
+    chat = _ChatMock([
+        _research_response([{"claim": "X", "sources": [], "confidence": 0.5}]),
+        _critic_response([{"claim_index": 0, "verdict": "agree", "reason": ""}]),
+        "Summary",
+    ])
+    monkeypatch.setattr(agentic_loop.llm_service, "chat", chat)
+
+    agentic_loop.run_agentic_loop(ARTICLES, "topic X")
+
+    assert "reasoning" in chat.calls[0][0]["content"]
+
+
 def test_max_iterations_cap(monkeypatch):
     """Critic never agrees -> exactly max_iterations rounds run, then stop."""
     chat = _ChatMock([
@@ -150,7 +212,7 @@ def test_json_parse_fallback_raw_text(monkeypatch):
     result = agentic_loop.run_agentic_loop(ARTICLES, "topic X")
 
     assert result["agreed_claims"] == [
-        {"claim": "The sky is green.", "sources": [], "confidence": 0.5}
+        {"claim": "The sky is green.", "sources": [], "confidence": 0.5, "reasoning": ""}
     ]
 
 
@@ -166,9 +228,10 @@ def test_json_parse_fallback_regex_extraction(monkeypatch):
 
     result = agentic_loop.run_agentic_loop(ARTICLES, "topic X")
 
-    assert result["agreed_claims"] == [
-        {"claim": "Embedded", "sources": [0], "confidence": 0.7}
-    ]
+    assert [c["claim"] for c in result["agreed_claims"]] == ["Embedded"]
+    assert result["agreed_claims"][0]["confidence"] == 0.7
+    # The single source index was resolved into a source object.
+    assert [s["domain"] for s in result["agreed_claims"][0]["sources"]] == ["example.com"]
 
 
 def test_critic_unparseable_response_is_uncertain(monkeypatch):
