@@ -3,8 +3,16 @@
 Public API (used by T5/T6/T7 consumers):
 - SEED_BIAS: dict domain -> {bias, media_bias_factuality_rating, notes}.
 - get_bias(domain) -> dict: cached bias_json, else SEED_BIAS, else placeholder.
-- assess_bias(domain) -> dict: LLM assessment cached in sources.bias_json;
-  falls back to SEED_BIAS or placeholder on LLMError/unparseable output.
+- assess_bias(domain) -> dict: LLM assessment cached in sources.bias_json
+  (bias, media_bias_factuality_rating, plus owner/funding markers that may be
+  empty strings); falls back to SEED_BIAS or placeholder on
+  LLMError/unparseable output.
+- ensure_assessed(domain) -> dict: get_bias result, running assess_bias only
+  when the domain has no cached bias_json and is not in SEED_BIAS (LLM cost
+  discipline: at most one LLM assessment per domain until manually reassessed).
+- assess_article_author(title, url, domain) -> dict: {author, author_notes};
+  per-article LLM assessment, NOT cached in sources.bias_json (author data is
+  per-article, not per-outlet); never raises (LLM failure yields empty strings).
 - ensure_source(domain) -> None: insert domain into sources if missing.
 - set_excluded(domain, excluded: bool) -> None: update sources.excluded.
 - list_sources() -> list[dict]: domain, bias (dict), excluded (bool).
@@ -101,13 +109,61 @@ _BIAS_PROMPT = (
     "Respond ONLY with a JSON object with exactly these keys: "
     '"bias" (one of: far-left, left, center-left, center, center-right, right, far-right), '
     '"media_bias_factuality_rating" (one of: high, mixed, low), '
-    '"notes" (one or two sentences explaining the assessment).'
+    '"notes" (one or two sentences explaining the assessment), '
+    '"owner" (string naming who owns the outlet), '
+    '"funding" (string describing the outlet\'s primary money source).'
+)
+
+_AUTHOR_PROMPT = (
+    "Identify the author of the news article titled '{title}' at {url} on {domain}. "
+    "If the author cannot be determined, use empty strings. "
+    "Respond ONLY with a JSON object with exactly these keys: "
+    '"author" (the author\'s name, or an empty string if unknown), '
+    '"author_notes" (one or two sentences on the author\'s qualifications or '
+    "credibility, or an empty string if unknown)."
 )
 
 
 def _fallback(domain: str) -> dict:
     """SEED_BIAS entry for domain, or the unknown placeholder."""
     return dict(SEED_BIAS.get(domain, PLACEHOLDER))
+
+
+def _get_cached_bias(domain: str):
+    """Parsed bias_json dict for domain, or None when absent/unparseable."""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", (domain,)
+        ).fetchone()
+    try:
+        cached = json.loads(row["bias_json"]) if row is not None else None
+    except (TypeError, ValueError):
+        cached = None
+    if isinstance(cached, dict) and cached:
+        return cached
+    return None
+
+
+def _merge_bias_json(domain: str, result: dict) -> None:
+    """Merge result into sources.bias_json, preserving unrelated cached keys."""
+    ensure_source(domain)
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", (domain,)
+        ).fetchone()
+    try:
+        cached = json.loads(row["bias_json"]) if row is not None else None
+    except (TypeError, ValueError):
+        cached = None
+    if not isinstance(cached, dict):
+        cached = {}
+    cached.update(result)
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sources SET bias_json = ? WHERE domain = ?",
+            (json.dumps(cached), domain),
+        )
+        conn.commit()
 
 
 def get_bias(domain: str) -> dict:
@@ -133,22 +189,60 @@ def assess_bias(domain: str) -> dict:
         parsed = json.loads(raw)
         if not isinstance(parsed, dict) or "bias" not in parsed:
             raise ValueError("missing 'bias' key")
+        result = {
+            "bias": parsed.get("bias", "unknown"),
+            "media_bias_factuality_rating": parsed.get("media_bias_factuality_rating", "unknown"),
+            "notes": parsed.get("notes", ""),
+            "owner": parsed.get("owner", ""),
+            "funding": parsed.get("funding", ""),
+        }
     except (llm_service.LLMError, ValueError):
+        # Fallback is returned but NOT cached: a transient LLM failure must
+        # not permanently pin a placeholder/seed value; a later run may retry.
         return _fallback(domain)
 
-    result = {
-        "bias": parsed.get("bias", "unknown"),
-        "media_bias_factuality_rating": parsed.get("media_bias_factuality_rating", "unknown"),
-        "notes": parsed.get("notes", ""),
-    }
-    ensure_source(domain)
-    with get_connection() as conn:
-        conn.execute(
-            "UPDATE sources SET bias_json = ? WHERE domain = ?",
-            (json.dumps(result), domain),
-        )
-        conn.commit()
+    # Read-modify-write: preserve unrelated cached keys instead of clobbering
+    # bias_json wholesale.
+    _merge_bias_json(domain, result)
     return result
+
+
+def ensure_assessed(domain: str) -> dict:
+    """Return the domain's bias assessment, using the LLM only when needed.
+
+    Skips the LLM call when sources.bias_json is already non-empty or the
+    domain is in SEED_BIAS; otherwise runs assess_bias (which caches a
+    successful result). Failed assessments are not cached, so they may be
+    retried on the next run.
+    """
+    if _get_cached_bias(domain) is not None:
+        return get_bias(domain)
+    if domain in SEED_BIAS:
+        return get_bias(domain)
+    return assess_bias(domain)
+
+
+def assess_article_author(title: str, url: str, domain: str) -> dict:
+    """Per-article LLM author assessment; never raises.
+
+    Returns {"author": str, "author_notes": str}. Author data is per-article
+    (different articles from the same outlet have different authors), so it
+    is NOT cached in sources.bias_json; callers pass the result into the
+    digest loop directly. On LLMError/unparseable output the values degrade
+    to empty strings.
+    """
+    try:
+        raw = llm_service.chat([{"role": "user", "content": _AUTHOR_PROMPT.format(
+            title=title, url=url, domain=domain)}])
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("author response is not a JSON object")
+        author = parsed.get("author", "")
+        author_notes = parsed.get("author_notes", "")
+    except (llm_service.LLMError, ValueError):
+        author = ""
+        author_notes = ""
+    return {"author": author, "author_notes": author_notes}
 
 
 def ensure_source(domain: str) -> None:

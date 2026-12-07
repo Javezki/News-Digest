@@ -287,6 +287,12 @@ export default function SummaryPage() {
                 {s.domain}
               </a>
               <BiasBadge bias={s.bias?.bias} />
+              {s.author && (
+                <span className="notes">
+                  By {s.author}
+                  {s.author_notes ? ` — ${s.author_notes}` : ''}
+                </span>
+              )}
             </li>
           ))}
         </ul>

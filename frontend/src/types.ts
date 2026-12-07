@@ -4,6 +4,8 @@ export interface Bias {
   bias?: string; // far-left | left | center-left | center | center-right | right | far-right
   media_bias_factuality_rating?: string; // high | mixed | low | unknown
   notes?: string;
+  owner?: string; // outlet ownership; absent on older rows
+  funding?: string; // primary funding source; absent on older rows
 }
 
 export interface ClaimSource {
@@ -11,6 +13,8 @@ export interface ClaimSource {
   url?: string;
   title?: string;
   bias?: Bias;
+  author?: string; // article author; absent on older rows
+  author_notes?: string; // author qualifications; absent on older rows
 }
 
 export interface Claim {
@@ -24,6 +28,8 @@ export interface SummarySource {
   domain: string;
   url?: string;
   bias?: Bias;
+  author?: string; // article author; absent on older rows
+  author_notes?: string; // author qualifications; absent on older rows
 }
 
 export interface Summary {

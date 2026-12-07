@@ -53,10 +53,25 @@ def run_digest(prompt_id: int) -> dict:
         articles = searxng_client.search_news(prompt.topic)
         kept = llm_service.dedupe_and_rank(articles, prompt.topic)
 
+        assessed_domains = set()
+        authors_by_url = {}
         for article in kept:
+            # Bias assessment is per domain and skips the LLM when cached or
+            # seeded; ensure_assessed also registers the source row.
             bias_service.ensure_source(article.domain)
+            if article.domain not in assessed_domains:
+                assessed_domains.add(article.domain)
+                bias_service.ensure_assessed(article.domain)
+            # Author assessment is required per article: articles from the
+            # same outlet have different authors, so nothing is cached per
+            # domain. Keyed by article url for the agentic loop.
+            authors_by_url[article.url] = bias_service.assess_article_author(
+                article.title, article.url, article.domain
+            )
 
-        loop_result = agentic_loop.run_agentic_loop(kept, prompt.topic)
+        loop_result = agentic_loop.run_agentic_loop(
+            kept, prompt.topic, authors_by_url=authors_by_url
+        )
         # Persist the deduped per-claim sources list from the loop so the
         # UI's [n] citation numbering (position in this list) matches.
         sources = loop_result["sources"]

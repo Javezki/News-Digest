@@ -100,6 +100,227 @@ def test_assess_bias_unparseable_response_falls_back(db_path, monkeypatch):
     assert result["bias"] == bias_service.SEED_BIAS["cnn.com"]["bias"]
 
 
+def test_assess_bias_parses_owner_and_funding(db_path, monkeypatch):
+    llm_response = json.dumps({
+        "bias": "center",
+        "media_bias_factuality_rating": "high",
+        "notes": "Wire service.",
+        "owner": "Thomson Reuters",
+        "funding": "public markets",
+    })
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: llm_response)
+
+    result = bias_service.assess_bias("example-news.com")
+    assert result["owner"] == "Thomson Reuters"
+    assert result["funding"] == "public markets"
+
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("example-news.com",)
+        ).fetchone()
+    cached = json.loads(row["bias_json"])
+    assert cached["owner"] == "Thomson Reuters"
+    assert cached["funding"] == "public markets"
+
+
+def test_assess_bias_missing_owner_funding_degrade_to_empty_strings(db_path, monkeypatch):
+    llm_response = json.dumps({
+        "bias": "left",
+        "media_bias_factuality_rating": "high",
+        "notes": "Old-shape response without owner/funding.",
+    })
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: llm_response)
+
+    result = bias_service.assess_bias("example-news.com")
+    assert result["owner"] == ""
+    assert result["funding"] == ""
+    assert result["bias"] == "left"
+
+
+def test_assess_bias_preserves_cached_author_keys(db_path, monkeypatch):
+    """assess_bias must not clobber author/author_notes cached by assess_article_author."""
+    bias_service.ensure_source("example-news.com")
+    existing = {
+        "bias": "center",
+        "media_bias_factuality_rating": "high",
+        "notes": "old notes",
+        "author": "Jane Doe",
+        "author_notes": "Veteran correspondent.",
+    }
+    with db.get_connection() as conn:
+        conn.execute(
+            "UPDATE sources SET bias_json = ? WHERE domain = ?",
+            (json.dumps(existing), "example-news.com"),
+        )
+        conn.commit()
+
+    llm_response = json.dumps({
+        "bias": "center-left",
+        "media_bias_factuality_rating": "mixed",
+        "notes": "Fresh assessment.",
+        "owner": "Some Owner",
+        "funding": "advertising",
+    })
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: llm_response)
+
+    result = bias_service.assess_bias("example-news.com")
+    assert result["bias"] == "center-left"
+    assert result["owner"] == "Some Owner"
+
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("example-news.com",)
+        ).fetchone()
+    cached = json.loads(row["bias_json"])
+    # New bias keys updated, author keys preserved.
+    assert cached["bias"] == "center-left"
+    assert cached["notes"] == "Fresh assessment."
+    assert cached["author"] == "Jane Doe"
+    assert cached["author_notes"] == "Veteran correspondent."
+
+
+# --- ensure_assessed ---
+
+
+def _cache_bias_json(domain, cached):
+    bias_service.ensure_source(domain)
+    with db.get_connection() as conn:
+        conn.execute(
+            "UPDATE sources SET bias_json = ? WHERE domain = ?",
+            (json.dumps(cached), domain),
+        )
+        conn.commit()
+
+
+def test_ensure_assessed_calls_llm_and_caches_for_uncached_domain(db_path, monkeypatch):
+    """Uncached, non-seed outlet gets exactly one LLM assessment, cached for next time."""
+    calls = []
+    llm_response = json.dumps({
+        "bias": "right", "media_bias_factuality_rating": "mixed", "notes": "n",
+    })
+
+    def chat(messages, temperature=0.3):
+        calls.append(messages)
+        return llm_response
+
+    monkeypatch.setattr(llm_service, "chat", chat)
+
+    result = bias_service.ensure_assessed("fresh-outlet.example")
+    assert result["bias"] == "right"
+
+    # Second call hits the cache: no additional LLM traffic.
+    result2 = bias_service.ensure_assessed("fresh-outlet.example")
+    assert result2["bias"] == "right"
+    assert len(calls) == 1
+
+
+def test_ensure_assessed_skips_llm_for_seed_domain(db_path, monkeypatch):
+    """SEED_BIAS outlets never trigger an LLM call."""
+    def boom(messages, temperature=0.3):
+        raise AssertionError("ensure_assessed must not call the LLM for seeded domains")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+    result = bias_service.ensure_assessed("reuters.com")
+    assert result == bias_service.SEED_BIAS["reuters.com"]
+
+
+def test_ensure_assessed_skips_llm_when_bias_json_cached(db_path, monkeypatch):
+    """A non-empty cached bias_json short-circuits even for non-seed outlets."""
+    _cache_bias_json("cached-outlet.example", {"bias": "center", "notes": "cached"})
+
+    def boom(messages, temperature=0.3):
+        raise AssertionError("ensure_assessed must not call the LLM when bias is cached")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+    result = bias_service.ensure_assessed("cached-outlet.example")
+    assert result["bias"] == "center"
+
+
+def test_ensure_assessed_llm_failure_returns_placeholder_and_allows_retry(db_path, monkeypatch):
+    """LLM failure on an uncached domain returns the placeholder WITHOUT
+    caching it, so a later run may retry (no permanently pinned placeholder)."""
+    calls = []
+
+    def boom(messages, temperature=0.3):
+        calls.append(messages)
+        raise llm_service.LLMError("down")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+
+    result = bias_service.ensure_assessed("nowhere.example")
+    assert result == {"bias": "unknown", "notes": "No bias data available"}
+    # Failure is not cached: a subsequent run retries the assessment.
+    bias_service.ensure_assessed("nowhere.example")
+    assert len(calls) == 2
+
+
+def test_ensure_assessed_assesses_seed_domain_with_empty_cache(db_path, monkeypatch):
+    """SEED_BIAS + empty bias_json: seed data is authoritative; no LLM call."""
+    bias_service.ensure_source("cnn.com")  # bias_json defaults to '{}'
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: (_ for _ in ()).throw(
+        AssertionError("no LLM call expected")))
+    result = bias_service.ensure_assessed("cnn.com")
+    assert result["bias"] == bias_service.SEED_BIAS["cnn.com"]["bias"]
+
+
+# --- assess_article_author ---
+
+
+def test_assess_article_author_success_does_not_touch_bias_json(db_path, monkeypatch):
+    """Author data is per-article: cached bias_json must stay untouched."""
+    _cache_bias_json("example-news.com", {"bias": "center", "notes": "n"})
+    llm_response = json.dumps({"author": "Jane Doe", "author_notes": "Veteran correspondent."})
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: llm_response)
+
+    result = bias_service.assess_article_author(
+        "Some story", "https://example-news.com/story", "example-news.com"
+    )
+    assert result == {"author": "Jane Doe", "author_notes": "Veteran correspondent."}
+
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("example-news.com",)
+        ).fetchone()
+    cached = json.loads(row["bias_json"])
+    # No author keys written into the per-domain cache.
+    assert cached == {"bias": "center", "notes": "n"}
+
+
+def test_assess_article_author_unknown_domain_writes_nothing(db_path, monkeypatch):
+    """Per-article semantics: no sources row or bias_json is created as a side effect."""
+    llm_response = json.dumps({"author": "", "author_notes": ""})
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: llm_response)
+
+    result = bias_service.assess_article_author(
+        "Story", "https://fresh.example/article", "fresh.example"
+    )
+    assert result == {"author": "", "author_notes": ""}
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT bias_json FROM sources WHERE domain = ?", ("fresh.example",)
+        ).fetchone()
+    assert row is None
+
+
+def test_assess_article_author_llm_error_yields_empty_strings_without_raising(db_path, monkeypatch):
+    def boom(messages, temperature=0.3):
+        raise llm_service.LLMError("down")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+    result = bias_service.assess_article_author(
+        "Story", "https://example-news.com/story", "example-news.com"
+    )
+    assert result == {"author": "", "author_notes": ""}
+
+
+def test_assess_article_author_unparseable_response_yields_empty_strings(db_path, monkeypatch):
+    monkeypatch.setattr(llm_service, "chat", lambda messages, temperature=0.3: "nope")
+    result = bias_service.assess_article_author(
+        "Story", "https://example-news.com/story", "example-news.com"
+    )
+    assert result == {"author": "", "author_notes": ""}
+
+
 # --- ensure_source / set_excluded / list_sources ---
 
 

@@ -88,6 +88,8 @@ export default function SourcesPage() {
               <th>Outlet</th>
               <th>Bias</th>
               <th>Factuality</th>
+              <th>Owner</th>
+              <th>Funding</th>
               <th className="notes-col">Notes</th>
               <th className="actions"> </th>
             </tr>
@@ -102,6 +104,8 @@ export default function SourcesPage() {
                 <td>
                   <Factuality rating={row.bias?.media_bias_factuality_rating} />
                 </td>
+                <td className="notes">{row.bias?.owner || '—'}</td>
+                <td className="notes">{row.bias?.funding || '—'}</td>
                 <td className="notes-col notes">{row.bias?.notes || '—'}</td>
                 <td className="actions">
                   <button

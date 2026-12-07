@@ -1,0 +1,213 @@
+plan_id: 20261207-expand-bias-report
+status: done
+tldr: 'Extend the source bias report with outlet owner/funding markers from the LLM
+
+  (assess_bias), a new per-article author/qualifications assessment
+
+  (assess_article_author cached in sources.bias_json), surface author info in
+
+  resolved claim sources, add Owner/Funding columns and author detail to the
+
+  frontend, update tests and README, and validate with pytest + frontend build.
+
+  '
+created_at: '2026-12-07T02:13:09-05:00'
+created_by: gem-planner
+revision: 1
+replan_count: 0
+planner_revision_used: false
+decisions:
+- 'Author info cache mechanism: embed author/author_notes in the existing sources.bias_json dict via an
+  in-place merge in assess_article_author. Rationale: sources has a UNIQUE domain row per outlet; no articles
+  table exists in app/db.py SCHEMA, and summaries.sources_json is a persisted snapshot (immutable after
+  pipeline write), so a new articles table or sources_json rewrite is heavier. Merging into bias_json
+  needs zero schema migration, flows through get_bias/list_sources automatically, and dedupes author lookups
+  per outlet.'
+- 'assess_article_author is additive and never raises: on LLMError/unparseable output it persists/returns
+  {''author'': '''', ''author_notes'': ''''} keys without corrupting existing bias keys (read-modify-write
+  of bias_json starting from the current get_bias value or {}).'
+- assess_bias extended prompt keeps 'bias' as the required key; owner/funding parsed via parsed.get(key,
+  '') so existing failure/placeholder fallback behavior is unchanged and new keys may be empty strings.
+- 'Frontend: add optional owner/funding to the Bias interface; SourcesPage gains Owner and Funding columns;
+  BiasBadge/bias/factuality rendering untouched. Author fields (author/author_notes) flow into summary
+  sources via _resolve_sources and are rendered in SummaryPage''s source list.'
+assumptions:
+- No frontend test runner exists (frontend/package.json has only dev/build/preview scripts); UI verification
+  is `npm run build` type-check plus existing backend tests.
+- llm_service.chat returns raw JSON strings; existing json.loads + isinstance guard pattern is reused
+  for both prompts.
+- Existing consumers (app/main.py GET/POST bias endpoints, pipeline.py sources_json write, frontend SourcesPage/SummaryPage)
+  keep their current shapes; all new fields are additive/optional.
+tasks:
+- id: t1-backend-bias-markers
+  title: Extend bias assessment with owner/funding and add assess_article_author
+  description: 'In app/bias_service.py: (1) extend _BIAS_PROMPT to request "owner" (string, who owns the
+    outlet) and "funding" (string, primary money source) keys alongside bias/media_bias_factuality_rating/notes;
+    update assess_bias to parse and store them via parsed.get(key, '''') so missing keys degrade to empty
+    strings and failure fallback behavior is unchanged; update the module docstring. (2) Add assess_article_author(title:
+    str, url: str, domain: str) -> dict returning {"author": str, "author_notes": str}: prompt the LLM
+    for the article''s author and their qualifications/credibility; cache by merging author/author_notes
+    into the sources.bias_json dict for the domain (in-place read-modify-write preserving existing bias
+    keys, or a fresh dict when absent); must not raise on LLMError/unparseable output (persist and return
+    empty-string values); ensure_source before writing. Rung: new code justified - feature does not exist;
+    smallest change reuses the bias_json cache, llm_service, and existing parse/fallback patterns.
+
+    '
+  wave: 1
+  depends_on: []
+  agent: gem-implementer
+  status: done
+  retries_used: 0
+  acceptance_criteria:
+  - _BIAS_PROMPT requests owner and funding string keys; assess_bias result dict contains bias, media_bias_factuality_rating,
+    notes, owner, funding with owner/funding defaulting to empty string when absent from LLM JSON.
+  - assess_bias still returns _fallback(domain) on LLMError/unparseable output with no shape change to
+    placeholder/SEED_BIAS handling.
+  - 'assess_article_author(title, url, domain) returns {''author'': str, ''author_notes'': str}, caches
+    by merging into sources.bias_json without removing existing bias keys, and never raises (LLM failure
+    yields empty-string author/author_notes).'
+  - get_bias/list_sources public signatures unchanged; new keys visible inside returned bias dicts.
+  - python -m pytest tests/test_bias_service.py -q passes (existing cases plus new focused cases for owner/funding
+    parsing, graceful degradation, and assess_article_author success/failure).
+  handoff:
+    constraints:
+    - Do not change get_bias/assess_bias/list_sources/ensure_source/set_excluded signatures.
+    - Old cached bias_json rows without owner/funding must remain valid; readers tolerate missing keys.
+    - Follow the existing llm_service.chat + json.loads + isinstance guard pattern.
+    relevant_context:
+    - 'app/bias_service.py: PLACEHOLDER/SEED_BIAS fallbacks; assess_bias returns _fallback on (llm_service.LLMError,
+      ValueError).'
+    - 'app/db.py: sources table has UNIQUE domain; bias_json is free-form JSON TEXT; no articles table
+      exists.'
+    high_risk_signals:
+    - Read-modify-write on bias_json must not clobber concurrent/prior bias keys.
+    critic_signals:
+    - Verify fallback path unchanged when the LLM omits the new keys.
+- id: t2-frontend-markers
+  title: Surface owner/funding/author in types and pages
+  description: 'frontend/src/types.ts: add optional owner?: string and funding?: string to the Bias interface,
+    and optional author?: string / author_notes?: string to the source object shapes that carry Bias in
+    types.ts. frontend/src/pages/SourcesPage.tsx: add Owner and Funding columns (or an equivalent compact
+    display) sourced from bias.owner / bias.funding, rendering empty/placeholder when absent; keep the
+    existing bias badge and factuality display unchanged. frontend/src/pages/SummaryPage.tsx source list:
+    show author info (author + author_notes) when present, hidden when absent. Rung: new UI columns justified
+    by acceptance criteria; reuse existing table/page components and optional-field rendering pattern.
+
+    '
+  wave: 2
+  depends_on:
+  - t1-backend-bias-markers
+  agent: gem-implementer
+  status: done
+  retries_used: 0
+  acceptance_criteria:
+  - Bias interface gains optional owner/funding; source interfaces gain optional author/author_notes;
+    no required (non-optional) fields added.
+  - SourcesPage displays Owner and Funding for each source, tolerating missing values (renders empty/placeholder,
+    never 'undefined').
+  - SummaryPage source list renders author info when present and omits it when absent.
+  - Existing bias badge/factuality rendering is behaviorally unchanged.
+  - npm run build (tsc && vite build) in frontend/ succeeds with no type errors.
+  context_cluster: bias-markers
+  handoff:
+    constraints:
+    - All new fields optional in types so old API rows without them still render.
+    - Do not refactor or restyle the existing bias badge/factuality UI.
+    relevant_context:
+    - frontend/src/types.ts lines 3-6 define Bias with optional fields; Bias consumed at lines ~13, ~26,
+      ~62.
+    high_risk_signals: []
+    critic_signals:
+    - Confirm build passes and missing-field rendering shows no 'undefined'.
+- id: t3-loop-tests-docs
+  title: Attach author info in _resolve_sources, update tests and README
+  description: '(1) app/agentic_loop.py _resolve_sources: add "author" and "author_notes" keys to each
+    resolved source object, populated from bias_service.get_bias(article.domain) author fields (present
+    after t1''s cache merge; empty strings when absent), so they persist into sources_json via the pipeline
+    and are returned by the API summary payload; update the function docstring. (2) tests/test_agentic_loop.py:
+    add a focused case asserting resolved sources carry author/author_notes. (3) tests/test_bias_service.py,
+    tests/test_pipeline.py, tests/test_web_ui.py (as applicable): update any source-shape assertions and
+    add coverage for the new markers. (4) README.md: briefly update the bias-report description to mention
+    owner, funding, and article author markers. Rung: minimal additive change reusing the existing resolve/build-sources
+    flow.
+
+    '
+  wave: 2
+  depends_on:
+  - t1-backend-bias-markers
+  agent: gem-implementer
+  status: done
+  retries_used: 0
+  acceptance_criteria:
+  - _resolve_sources resolved source objects include author and author_notes keys (empty strings when
+    unknown); existing domain/url/title/bias keys unchanged.
+  - test_agentic_loop.py covers author fields on resolved sources; test_pipeline.py / test_web_ui.py source-shape
+    assertions still pass.
+  - README.md bias-report description mentions owner/funding/author markers.
+  - python -m pytest tests/ -q passes from repo root.
+  context_cluster: bias-markers
+  handoff:
+    constraints:
+    - Do not change _build_sources_list dedupe semantics or summary citation numbering.
+    - Author values come from get_bias (bias_json) only; no new DB access path in agentic_loop.
+    relevant_context:
+    - app/agentic_loop.py _resolve_sources lines ~131-148; _build_sources_list dedupes by domain, first-occurrence-wins.
+    - app/main.py ~153 POST/GET assess endpoints; ~240 summary sources_json read.
+    high_risk_signals: []
+    critic_signals:
+    - Confirm the full pytest suite is green and there are no source-shape regressions in UI-facing tests.
+- id: t5-assess-bias-merge-fix
+  title: Fix assess_bias wholesale overwrite clobbering cached author keys
+  description: 'Reviewer warning fix: assess_bias now merges into cached sources.bias_json (read-modify-write)
+    so author/author_notes cached by assess_article_author survive re-assessment; added focused test in
+    tests/test_bias_service.py. Full suite 119 passed / 0 failed.
+
+    '
+  wave: 2
+  agent: gem-implementer
+  depends_on:
+  - t1-backend-bias-markers
+  retries_used: 0
+  status: done
+  acceptance_criteria:
+  - assess_bias preserves existing author/author_notes keys when updating bias keys
+  - Focused regression test covers merge preservation
+  - python -m pytest tests -q green
+- id: t6-auto-assess-and-per-article-author
+  title: Auto bias-assess every source and assess authors per article
+  description: 'Digest pipeline now guarantees a bias assessment for every outlet: new bias_service.ensure_assessed(domain)
+    runs assess_bias only when sources.bias_json is empty AND the domain is not in SEED_BIAS, so uncached
+    outlets get an LLM bias assessment automatically (manual Re-assess remains available). assess_article_author
+    changed to per-article semantics: it no longer caches author/author_notes into sources.bias_json (different
+    articles from one outlet have different authors). pipeline.run_digest calls ensure_source + ensure_assessed
+    once per unique domain and assess_article_author once per kept article, passing the results into run_agentic_loop
+    via a new optional authors_by_url mapping keyed by article url; _resolve_sources reads author markers
+    from that mapping (empty strings when absent) instead of bias_json. assess_bias refactor keeps its
+    signature and fallback semantics; fallbacks are not cached so transient LLM failures can be retried.
+    README pipeline flow updated. Full suite: 127 passed / 0 failed.'
+  wave: 3
+  agent: gem-implementer
+  depends_on:
+  - t1-backend-bias-markers
+  retries_used: 0
+  status: done
+  acceptance_criteria:
+  - Every source gets a bias assessment automatically in run_digest; no LLM call when bias_json is non-empty
+    or domain is in SEED_BIAS.
+  - Each kept article gets its own assess_article_author call; results reach _resolve_sources via authors_by_url;
+    bias_json is not read for author data.
+  - assess_article_author never writes to sources.bias_json and never raises.
+  - get_bias/assess_bias/list_sources/ensure_source/set_excluded public signatures unchanged.
+  - python -m pytest tests -q fully green.
+shared_context:
+  bias-markers:
+  - 'Author-info caching decision (t1): author/author_notes cached inside sources.bias_json via in-place
+    merge; see decisions[0].'
+  - 'assess_article_author contract: returns {''author'': str, ''author_notes'': str}, never raises, degrades
+    to empty strings.'
+  - bias_json is free-form JSON per UNIQUE domain (app/db.py SCHEMA); readers tolerate missing keys.
+risk_signals:
+- assess_article_author read-modify-write of sources.bias_json can race with assess_bias for the same
+  domain; mitigate by always re-reading bias_json before merging and only adding author keys.
+- LLM outputs may omit the new keys or return non-JSON; both prompts must keep the existing guard/fallback
+  discipline so old placeholders are unaffected.
