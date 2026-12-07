@@ -9,6 +9,7 @@ SOURCES = [
         "domain": "reuters.com",
         "url": "https://reuters.com/a",
         "title": "Bill passes",
+        "author": "A. Reporter",
         "bias": {"bias": "center", "media_bias_factuality_rating": "high"},
     },
     {
@@ -35,6 +36,13 @@ def test_citation_marker_becomes_hoverable_sup_with_source_data():
     assert 'data-title="Bill passes"' in html
     assert 'data-bias="center"' in html
     assert 'data-factuality="high"' in html
+    assert 'data-url="https://reuters.com/a"' in html
+    assert 'data-author="A. Reporter"' in html
+    # Native title tooltips are removed (only data-title remains); the SPA
+    # draws its own pointer-positioned teaser.
+    import re as _re
+
+    assert not _re.search(r'(?<!data-)title=', html)
     assert ">[1]</sup>" in html
 
 

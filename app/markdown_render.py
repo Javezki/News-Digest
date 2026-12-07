@@ -3,7 +3,8 @@
 converts the persisted digest markdown (headings, lists, inline formatting,
 links, code, blockquotes, hr) into HTML, and turns in-range `[n]` citation
 markers into focusable `<sup class="citation">` elements that carry the
-source's domain, title and bias in data attributes for the frontend tooltip.
+source's url, domain, title, author and bias in data attributes for the
+frontend's hover tooltip and click-through modal.
 
 All text passes through html.escape first, so article-derived content cannot
 inject markup (XSS-safe by construction).
@@ -74,12 +75,17 @@ def _citation_sup(n: int) -> str:
     title = src.get("title") or domain
     bias = (src.get("bias") or {}).get("bias") or "unknown"
     factuality = (src.get("bias") or {}).get("media_bias_factuality_rating") or "unknown"
-    tooltip = f"{title} — {domain} (bias: {bias}, factuality: {factuality})"
+    author = src.get("author") or ""
+    url = src.get("url") or ""
+    # The frontend draws its own pointer-positioned tooltip and click modal
+    # from the data attributes; no native title attribute so the two don't
+    # stack.
     return (
         f'<sup class="citation" tabindex="0" data-cite="{n}" '
         f'data-domain="{_escape(domain)}" data-title="{_escape(title)}" '
-        f'data-bias="{_escape(bias)}" data-factuality="{_escape(factuality)}" '
-        f'title="{_escape(tooltip)}">[{n}]</sup>'
+        f'data-url="{_escape(url)}" data-author="{_escape(author)}" '
+        f'data-bias="{_escape(bias)}" data-factuality="{_escape(factuality)}">'
+        f'[{n}]</sup>'
     )
 
 
