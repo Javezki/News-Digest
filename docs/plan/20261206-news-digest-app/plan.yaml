@@ -1,0 +1,242 @@
+plan_id: 20261206-news-digest-app
+status: pending
+tldr: |
+  Greenfield FastAPI news digest app: user topic prompts with daily run times,
+  SearXNG-backed article fetch with source exclusions, embedding-based dedupe/rank,
+  bounded researcher/critic agentic loop (only agreed claims surface), APScheduler
+  daily summaries with sources + bias overview, SQLite persistence, simple web UI,
+  mocked tests, and README.
+created_at: "2026-12-06T12:25:36-05:00"
+created_by: gem-planner
+revision: 1
+replan_count: 0
+planner_revision_used: false
+decisions:
+  - "Single-package layout app/ with module boundaries: db, settings, searxng, llm, bias, agent, pipeline, scheduler, web."
+  - "Dependencies: fastapi, uvicorn, apscheduler, httpx, openai, jinja2, python-multipart; pytest + respx for tests. Thin stdlib sqlite3 data layer to keep deps minimal."
+  - "UI: server-rendered Jinja2 templates with minimal vanilla JS; no frontend build tooling."
+  - "Bias: static seed table for common outlets + LLM-generated assessment on source inspection, cached in SQLite (bias_cache table)."
+  - "Agentic loop bounded by configurable max_iterations (default 3); only claims agreed by both researcher and critic are persisted/surfaced."
+  - "Tests use respx/httpx mocks for SearXNG and a fake OpenAI client; no live API calls in tests."
+  - "T2 and T3 kept as separate parallel tasks (independent modules; parallelism benefit outweighs shared-context coalescing)."
+assumptions:
+  - "User supplies a reachable SearXNG instance URL and OpenAI-compatible API credentials at runtime via the settings UI; app degrades gracefully when unconfigured."
+  - "Windows dev environment; commands run via PowerShell; uvicorn started manually per README."
+  - "SQLite file stored under a data dir (e.g., data/news_digest.db), created on first run."
+tasks:
+  - id: T1-scaffold-persistence
+    title: "Project scaffold, SQLite persistence, and settings service"
+    description: |
+      Create app/ package (FastAPI app factory, uvicorn entrypoint), requirements.txt,
+      SQLite schema + data layer for prompts, summaries, claims, sources, bias_cache,
+      exclusions, settings; settings service (SearXNG URL, OpenAI base URL/key, chat
+      model ID, embedding model ID) with CRUD API endpoints. Rung: new code (greenfield,
+      no reusable prior art).
+    wave: 1
+    depends_on: []
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "uvicorn app.main:app starts locally with no errors; GET /health returns 200."
+      - "SQLite DB file auto-created with all tables (prompts, summaries, claims, sources, bias_cache, exclusions, settings)."
+      - "Settings endpoints support get/update for searxng_url, openai_base_url, openai_api_key, chat_model_id, embedding_model_id; values persist across restart."
+      - "Prompt CRUD endpoints exist (create/read/update/delete incl. daily run time) with basic validation."
+      - "Unit tests pass for settings service and prompt CRUD against a temp SQLite DB."
+    handoff:
+      constraints:
+        - "Python 3.11+, single app/ package, minimal dependencies."
+        - "No live external calls in tests."
+      relevant_context:
+        - "Repo root currently contains only PROJECTPROMPT.md and docs/."
+      high_risk_signals: []
+      critic_signals: []
+  - id: T2-searxng-client
+    title: "SearXNG client with exclusion filtering"
+    description: |
+      httpx-based client querying the configured SearXNG instance (format=json) per
+      prompt query; normalize results (title, url, source site, content snippet);
+      filter out excluded source sites before returning. Rung: new code (no existing
+      client to reuse).
+    wave: 2
+    depends_on: [T1-scaffold-persistence]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Client queries configured instance URL with format=json and returns normalized article list."
+      - "Excluded source sites are filtered out of results."
+      - "Timeout and non-200/invalid-JSON responses raise typed errors handled by caller (no unhandled exceptions)."
+      - "Tests with mocked HTTP (respx) cover success, empty results, error status, and exclusion filtering."
+    handoff:
+      constraints:
+        - "Use httpx; read SearXNG URL from settings service (T1)."
+        - "No live network calls in tests."
+      relevant_context:
+        - "Consumed by T6 pipeline; output shape must include source site domain for bias/exclusion features."
+      high_risk_signals: []
+      critic_signals: []
+  - id: T3-llm-service
+    title: "OpenAI-compatible LLM service (chat + embeddings) with dedupe/rank utilities"
+    description: |
+      Wrapper over the openai SDK supporting user-configurable base URL, API key, chat
+      model ID, and embedding model ID. Provides chat(prompt) and embed(texts) plus
+      embedding-based article dedupe (cosine similarity threshold) and relevance
+      ranking against the prompt. Rung: new code (thin wrapper justified; SDK reused).
+    wave: 2
+    depends_on: [T1-scaffold-persistence]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Chat and embedding calls use settings from T1 (base URL, key, model IDs) and are injectable/mocked in tests."
+      - "Dedupe removes near-duplicate articles (cosine similarity above threshold) and ranking orders articles by relevance to prompt."
+      - "Unconfigured/failed API calls raise typed errors surfaced to callers."
+      - "Tests with a fake OpenAI client cover chat, embed, dedupe, and rank."
+    handoff:
+      constraints:
+        - "Use openai SDK with configurable base_url; never hardcode keys."
+        - "No live API calls in tests."
+      relevant_context:
+        - "Consumed by T4 (bias assessment) and T5 (agentic loop); expose a single LLMService interface."
+      high_risk_signals: []
+      critic_signals: []
+  - id: T4-bias-module
+    title: "Source bias module: seed table + LLM assessment with SQLite cache"
+    description: |
+      Static seed bias reference table for common outlets (JSON in app/bias/seed.json);
+      on source inspection, return cached assessment if present, else generate via
+      LLMService chat call and cache in bias_cache table. Rung: new code; seed data is
+      original reference content.
+    wave: 3
+    depends_on: [T3-llm-service]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Seed table covers at least 15 common outlets with a bias label and short description."
+      - "Inspection of a cached source returns from SQLite; uncached source triggers one LLM call and persists the result."
+      - "LLM failure falls back to seed data or an 'unknown' label without crashing."
+      - "Tests with mocked LLM cover cache hit, cache miss, and fallback paths."
+    handoff:
+      constraints:
+        - "Use LLMService from T3; cache keyed by source domain."
+      relevant_context: []
+      high_risk_signals: []
+      critic_signals: []
+  - id: T5-agentic-loop
+    title: "Researcher/Critic agentic loop with agreement gating"
+    description: |
+      Bounded loop (configurable max_iterations, default 3): Researcher agent drafts
+      claims/summary from fetched articles via chat calls; Critic agent attempts to
+      disprove each claim; only claims both agents agree on are emitted. Structured
+      JSON prompts with parse validation. Rung: new code (core differentiator).
+    wave: 3
+    depends_on: [T3-llm-service]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Loop runs researcher then critic per iteration and terminates on agreement or max_iterations."
+      - "Only agreed claims are returned; disputed claims are dropped and logged."
+      - "Malformed LLM JSON responses are retried once then degrade gracefully (no crash)."
+      - "Tests with mocked chat responses cover: immediate agreement, agreement after N iterations, max-iteration exhaustion, and malformed output."
+    handoff:
+      constraints:
+        - "Pure logic module; article fetching and persistence stay in T6."
+        - "Max iterations configurable, never unbounded."
+      relevant_context: []
+      high_risk_signals: []
+      critic_signals: []
+  - id: T6-pipeline-scheduler
+    title: "Summary pipeline orchestration + APScheduler wiring"
+    description: |
+      Orchestrate per-prompt run: fetch via T2 (exclusions applied) -> dedupe/rank via
+      T3 -> agentic loop via T5 -> persist summary with agreed claims, all sources
+      pulled, and per-source bias overview (T4). APScheduler (AsyncIOScheduler) with
+      one cron job per prompt at its configured time; job resync on prompt
+      create/edit/delete; manual 'run now' endpoint. Rung: new code.
+    wave: 4
+    depends_on: [T2-searxng-client, T4-bias-module, T5-agentic-loop]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Full pipeline run produces a persisted summary containing agreed claims, source list, and bias overview per source."
+      - "APScheduler triggers generation at each prompt's configured time; editing a prompt's time updates the job."
+      - "POST /prompts/{id}/run-now executes the pipeline and persists the summary."
+      - "Exclusion changes affect subsequent runs (excluded sites absent from sources)."
+      - "Tests with mocked SearXNG/LLM cover pipeline end-to-end, scheduler job add/update/remove, and exclusion filtering."
+    handoff:
+      constraints:
+        - "Scheduler must survive app startup without configured settings (jobs no-op with logged error)."
+        - "Windows-compatible asyncio event loop handling."
+      relevant_context: []
+      high_risk_signals:
+        - "APScheduler + FastAPI lifespan on Windows: verify event loop integration in tests."
+      critic_signals: []
+  - id: T7-web-ui
+    title: "Web UI: prompts, summaries, source inspection, exclusions, settings"
+    description: |
+      Jinja2 server-rendered pages + minimal vanilla JS: prompt list/create/edit/delete
+      with daily time picker; summary view with agreed claims, sources, and bias
+      overview; source inspection page (bias detail); one-click exclude/include source;
+      settings page for SearXNG URL and OpenAI base URL/key/model IDs; run-now button.
+      Rung: platform (Jinja2) + minimal new templates.
+    wave: 5
+    depends_on: [T6-pipeline-scheduler]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "All user flows reachable from UI: manage prompts (incl. time), view summaries with sources + bias, inspect source bias, exclude/include source, configure settings, run now."
+      - "Excluding a source from a summary page reflects immediately in that source's state and future runs."
+      - "Pages render without JS errors; forms submit and persist correctly."
+      - "Smoke tests cover key routes (200 responses, form posts update DB)."
+    handoff:
+      constraints:
+        - "No frontend build tooling; static assets served by FastAPI."
+        - "Reuse T1 CRUD endpoints and T6 run-now; do not duplicate business logic in routes."
+      relevant_context: []
+      high_risk_signals: []
+      critic_signals: []
+  - id: T8-ui-verification
+    title: "Browser-based end-to-end UI verification"
+    description: |
+      Launch app locally with stubbed SearXNG/LLM (test doubles or env-flagged fakes);
+      exercise all UI flows in a browser and record results.
+    wave: 6
+    depends_on: [T7-web-ui]
+    agent: gem-browser-tester
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "Browser walkthrough passes: create prompt with time, run-now produces summary, summary shows sources + bias, source inspection works, exclusion toggles persist, settings save."
+      - "Defect report filed for any broken flow (or explicit pass record)."
+    handoff:
+      constraints:
+        - "No live external API calls; use test doubles."
+      relevant_context: []
+      high_risk_signals: []
+      critic_signals: []
+  - id: T9-readme
+    title: "README with setup and configuration instructions"
+    description: |
+      README.md covering: prerequisites, install (pip -r requirements.txt), running
+      (uvicorn app.main:app), SearXNG instance setup note, OpenAI-compatible settings
+      (base URL, key, chat + embedding model IDs), scheduling behavior, exclusion
+      usage, and how to run tests. Rung: documentation.
+    wave: 6
+    depends_on: [T6-pipeline-scheduler]
+    agent: gem-documentation-writer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "README instructions are complete and accurate against the implemented CLI/endpoints (verified by following them)."
+      - "Covers all config knobs: SearXNG URL, OpenAI base URL/key, chat model ID, embedding model ID, per-prompt run time."
+    handoff:
+      constraints:
+        - "Document only implemented behavior; no speculative features."
+      relevant_context: []
+      high_risk_signals: []
+      critic_signals: []

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — News Digest{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+<p><a class="button" href="/prompts/new">+ New prompt</a></p>
+
+{% if prompts %}
+<table>
+  <thead>
+    <tr><th>Topic</th><th>Run time</th><th>Enabled</th><th>Actions</th></tr>
+  </thead>
+  <tbody>
+    {% for p in prompts %}
+    <tr>
+      <td>{{ p.topic }}</td>
+      <td>{{ p.run_time }}</td>
+      <td><input type="checkbox" class="toggle-enabled" data-id="{{ p.id }}" {% if p.enabled %}checked{% endif %}></td>
+      <td>
+        <button class="run-now" data-id="{{ p.id }}">Run now</button>
+        <a href="/prompts/{{ p.id }}/edit">Edit</a>
+        <button class="delete-prompt" data-id="{{ p.id }}">Delete</button>
+      </td>
+    </tr>
+    <tr class="run-result" id="run-result-{{ p.id }}" hidden><td colspan="4"><pre></pre></td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No prompts yet. Create one to get started.</p>
+{% endif %}
+
+<h2>Recent summaries</h2>
+<ul>
+  {% for s in summaries %}
+  <li><a href="/summaries/{{ s.id }}">Summary #{{ s.id }}</a> — prompt {{ s.prompt_id }}, {{ s.generated_at }}</li>
+  {% else %}
+  <li>No summaries yet.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

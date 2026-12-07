@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Sources — News Digest{% endblock %}
+{% block content %}
+<h1>Sources</h1>
+{% if sources %}
+<table>
+  <thead>
+    <tr><th>Domain</th><th>Bias</th><th>Factuality</th><th>Notes</th><th>Included</th><th>Actions</th></tr>
+  </thead>
+  <tbody>
+    {% for s in sources %}
+    <tr>
+      <td>{{ s.domain }}</td>
+      <td>{{ s.bias.bias if s.bias else 'unknown' }}</td>
+      <td>{{ s.bias.media_bias_factuality_rating if s.bias else 'unknown' }}</td>
+      <td class="notes">{{ s.bias.notes if s.bias else '' }}</td>
+      <td><input type="checkbox" class="toggle-excluded" data-domain="{{ s.domain }}" {% if not s.excluded %}checked{% endif %}></td>
+      <td><button class="assess-bias" data-domain="{{ s.domain }}">Inspect / refresh bias</button></td>
+    </tr>
+    <tr class="assess-result" id="assess-result-{{ s.domain }}" hidden><td colspan="6"><pre></pre></td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No sources recorded yet. Sources appear here after a digest run.</p>
+{% endif %}
+{% endblock %}

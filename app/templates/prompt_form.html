@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ action }} prompt — News Digest{% endblock %}
+{% block content %}
+<h1>{{ action }} prompt</h1>
+<form method="post" action="{{ form_action }}" class="card">
+  <label>Topic
+    <textarea name="topic" rows="4" required>{{ prompt.topic if prompt else '' }}</textarea>
+  </label>
+  <label>Run time (HH:MM)
+    <input type="text" name="run_time" value="{{ prompt.run_time if prompt else '09:00' }}" pattern="[0-2][0-9]:[0-5][0-9]" required>
+  </label>
+  <label><input type="checkbox" name="enabled" value="1" {% if not prompt or prompt.enabled %}checked{% endif %}> Enabled</label>
+  <button type="submit" class="button">Save</button>
+  <a href="/">Cancel</a>
+</form>
+{% endblock %}

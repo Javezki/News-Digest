@@ -1,0 +1,78 @@
+:root {
+  --border: #d0d7de;
+  --bg: #f6f8fa;
+  --text: #1f2328;
+  --accent: #0969da;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  margin: 0;
+  background: #fff;
+}
+
+nav {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.6rem 1.2rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+nav .brand { font-weight: 700; text-decoration: none; color: var(--text); }
+nav a { color: var(--accent); text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+
+main { max-width: 960px; margin: 1.5rem auto; padding: 0 1rem; }
+
+h1 { font-size: 1.5rem; }
+
+table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem; }
+th, td { border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; vertical-align: top; }
+th { background: var(--bg); }
+td.notes { max-width: 320px; font-size: 0.9rem; }
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1rem;
+  margin: 0.75rem 0;
+  background: var(--bg);
+}
+
+.card label { display: block; margin-bottom: 0.75rem; }
+.card input[type="text"], .card input[type="password"], .card textarea {
+  display: block; width: 100%; margin-top: 0.25rem; padding: 0.4rem;
+  border: 1px solid var(--border); border-radius: 4px; font: inherit;
+}
+
+.button {
+  display: inline-block;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 0.4rem 0.9rem;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.button:hover { opacity: 0.9; }
+
+button { font: inherit; cursor: pointer; }
+
+.meta { color: #57606a; font-size: 0.85rem; }
+
+.content { white-space: pre-wrap; }
+
+.run-result pre, .assess-result pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.5rem;
+  overflow-x: auto;
+}

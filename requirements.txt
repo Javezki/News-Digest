@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+apscheduler
+httpx
+openai
+jinja2
+python-multipart
+pytest

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Summary #{{ summary.id }} — News Digest{% endblock %}
+{% block content %}
+<h1>Summary #{{ summary.id }}</h1>
+<p class="meta">Prompt {{ summary.prompt_id }} — generated {{ summary.generated_at }}</p>
+
+<section class="card">
+  <h2>Digest</h2>
+  <div class="content">{{ summary.content }}</div>
+</section>
+
+<section class="card">
+  <h2>Agreed claims</h2>
+  {% if summary.agreed_claims %}
+  <ul>
+    {% for c in summary.agreed_claims %}
+    <li>
+      {{ c.claim }}
+      <span class="meta">(confidence: {{ c.confidence }})</span>
+      {% if c.sources %}<br><small>Sources: {{ c.sources | join(', ') }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>None.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Rejected claims</h2>
+  {% if summary.rejected_claims %}
+  <ul>
+    {% for c in summary.rejected_claims %}
+    <li>{{ c.claim }} <span class="meta">— {{ c.reason }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>None.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Sources</h2>
+  {% if summary.sources %}
+  <table>
+    <thead><tr><th>Domain</th><th>Bias</th><th>Factuality</th><th>Link</th></tr></thead>
+    <tbody>
+      {% for s in summary.sources %}
+      <tr>
+        <td><a href="/sources">{{ s.domain }}</a></td>
+        <td>{{ s.bias.bias if s.bias else 'unknown' }}</td>
+        <td>{{ s.bias.media_bias_factuality_rating if s.bias else 'unknown' }}</td>
+        <td>{% if s.url %}<a href="{{ s.url }}" rel="noopener">article</a>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>No sources recorded.</p>{% endif %}
+</section>
+{% endblock %}
