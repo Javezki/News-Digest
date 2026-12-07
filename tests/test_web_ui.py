@@ -37,14 +37,50 @@ def test_api_404s_do_not_fall_through_to_spa(client, db_path):
     assert client.get("/api/summaries/999").status_code == 404
 
 
-def test_built_frontend_assets_are_served(client, db_path):
-    """The Vite build output under app/static/ui is reachable via /ui/."""
+def _built_js_assets():
+    from pathlib import Path
+
+    ui_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
+    return sorted((ui_dir / "assets").glob("index-*.js"))
+
+
+def test_built_frontend_assets_are_served_at_site_root(client, db_path):
+    """The Vite build output under app/static/ui is reachable at /assets/*,
+    because the SPA is served from the site root (vite base is '/')."""
+    assets = _built_js_assets()
+    if not assets:
+        pytest.skip("frontend not built (app/static/ui/assets missing)")
+    resp = client.get(f"/assets/{assets[0].name}")
+    assert resp.status_code == 200
+    assert "javascript" in resp.headers["content-type"]
+
+
+def test_missing_asset_under_assets_returns_spa_not_404(client, db_path):
+    """Unknown /assets/* paths fall back to the SPA index (client routing),
+    never a bare static-file 404."""
+    resp = client.get("/assets/does-not-exist.js")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "id=\"root\"" in resp.text
+
+
+def test_health_and_api_work_with_root_ui_mount(client, db_path):
+    """The root StaticFiles mount must not shadow API routes."""
+    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/api/dashboard").status_code == 200
+
+
+def test_root_index_serves_built_spa(client, db_path):
+    """GET / returns the built index.html when the frontend is built."""
     from pathlib import Path
 
     ui_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
     if not (ui_dir / "index.html").exists():
         pytest.skip("frontend not built (app/static/ui missing)")
-    assert client.get("/ui/index.html").status_code == 200
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "<div id=\"root\">" in resp.text
 
 
 # --- API: dashboard ------------------------------------------------------
